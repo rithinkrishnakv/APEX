@@ -1,0 +1,127 @@
+"""Command-line interface for APEX."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from apex.config.settings import ScanConfig
+from apex.discovery.surface import discover_surface
+from apex.engine import ApexEngine, load_openapi_file
+from apex.sessions.manager import SessionManager
+from apex.storage.database import ScanDatabase
+from apex.util.fs import safe_name
+
+
+def _config_from_args(args: argparse.Namespace) -> ScanConfig:
+    return ScanConfig(
+        rate_limit=args.rate_limit, max_requests=args.max_requests, timeout=args.timeout,
+        concurrency=args.concurrency, repeats=args.repeats, output_dir=args.output_dir,
+        database_path=args.database, log_level=args.log_level,
+    )
+
+
+def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--spec", required=True, help="OpenAPI 3.x JSON specification")
+    parser.add_argument("--session", action="append", required=True, help="session JSON; pass twice")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument("--output-dir", default="evidence")
+    parser.add_argument("--database", default="apex.db")
+    parser.add_argument("--rate-limit", type=float, default=5.0)
+    parser.add_argument("--max-requests", type=int, default=500)
+    parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--concurrency", type=int, default=1, help="reserved for future parallel scheduler")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--log-level", choices=("quiet", "normal", "verbose", "debug"), default="normal")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="apex", description="Authorized, deterministic API authorization testing."
+    )
+    subs = parser.add_subparsers(dest="command", required=True)
+    _add_scan_arguments(subs.add_parser("scan", help="run a cross-session BOLA scan"))
+    _add_scan_arguments(subs.add_parser("test", help="alias of scan"))
+    discover = subs.add_parser("discover", help="inspect OpenAPI attack-surface candidates")
+    discover.add_argument("--spec", required=True)
+    discover.add_argument("--format", choices=("text", "json"), default="text")
+    findings = subs.add_parser("findings", help="list persisted findings")
+    findings.add_argument("--database", default="apex.db")
+    findings.add_argument("--format", choices=("text", "json"), default="text")
+    evidence = subs.add_parser("evidence", help="show evidence for a finding")
+    evidence.add_argument("finding_id")
+    evidence.add_argument("--output-dir", default="evidence")
+    return parser
+
+
+def _emit(data: object, fmt: str) -> None:
+    if fmt == "json":
+        print(json.dumps(data, indent=2, sort_keys=True, default=str))
+    elif isinstance(data, str):
+        print(data)
+    else:
+        print(data)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "discover":
+            endpoints = load_openapi_file(args.spec)
+            candidates = discover_surface(__import__("apex.openapi.parser", fromlist=["parse_openapi"]).parse_openapi(endpoints))
+            data = [candidate.model_dump(mode="json") for candidate in candidates]
+            if args.format == "json":
+                _emit(data, "json")
+            else:
+                for item in candidates:
+                    print(f"{item.score:2d} {item.endpoint.method:6s} {item.endpoint.path} :: {'; '.join(item.reasons)}")
+            return 0
+        if args.command == "findings":
+            db = ScanDatabase(args.database)
+            try:
+                data = [finding.model_dump(mode="json") for finding in db.list_findings()]
+            finally:
+                db.close()
+            if args.format == "json":
+                _emit(data, "json")
+            else:
+                for finding in data:
+                    print(f"[{finding['state']}] {finding['type']} {finding['method']} {finding['endpoint']}")
+            return 0
+        if args.command == "evidence":
+            folder = Path(args.output_dir) / safe_name(args.finding_id)
+            metadata = folder / "metadata.json"
+            if not metadata.is_file():
+                raise FileNotFoundError(f"evidence not found: {folder}")
+            print(metadata.read_text(encoding="utf-8"))
+            return 0
+
+        manager = SessionManager()
+        sessions = [manager.load_file(path) for path in args.session]
+        result = ApexEngine(_config_from_args(args)).scan(load_openapi_file(args.spec), sessions)
+        summary = {
+            "endpoints": len(result.endpoints), "candidates": result.candidates,
+            "resources": [resource.model_dump(mode="json") for resource in result.resources],
+            "requests_made": result.requests_made, "warnings": result.warnings,
+            "findings": [finding.model_dump(mode="json") for finding in result.findings],
+        }
+        if args.format == "json":
+            _emit(summary, "json")
+        else:
+            print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates")
+            print(f"[+] Performed {result.requests_made} authorized requests")
+            for result_finding in result.findings:
+                print(result_finding.summary_line())
+                print(f"    evidence: {result_finding.evidence_dir}")
+            if not result.findings:
+                print("[+] No cross-session authorization findings were produced.")
+        return 1 if any(finding.state.value == "CONFIRMED" for finding in result.findings) else 0
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"apex: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

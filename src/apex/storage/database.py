@@ -1,0 +1,81 @@
+"""Small SQLite persistence layer for scan metadata and findings."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable
+from pathlib import Path
+
+from apex.models.core import ResourceRef
+from apex.models.findings import Finding
+
+
+class ScanDatabase:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.connection = sqlite3.connect(self.path)
+        self.connection.row_factory = sqlite3.Row
+        self._create_schema()
+
+    def _create_schema(self) -> None:
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS scans (
+              id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              target TEXT NOT NULL, endpoint_count INTEGER NOT NULL, request_count INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS findings (
+              finding_id TEXT PRIMARY KEY, scan_id INTEGER NOT NULL, state TEXT NOT NULL,
+              finding_type TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL,
+              resource_value TEXT NOT NULL, owner_session TEXT NOT NULL, test_session TEXT NOT NULL,
+              evidence_dir TEXT, payload_json TEXT NOT NULL,
+              FOREIGN KEY(scan_id) REFERENCES scans(id)
+            );
+            CREATE TABLE IF NOT EXISTS resources (
+              scan_id INTEGER NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+              owner_session TEXT NOT NULL, source TEXT NOT NULL,
+              PRIMARY KEY(scan_id, kind, value, owner_session)
+            );
+            """
+        )
+        self.connection.commit()
+
+    def record_scan(self, target: str, endpoint_count: int, request_count: int) -> int:
+        cur = self.connection.execute(
+            "INSERT INTO scans(target, endpoint_count, request_count) VALUES (?, ?, ?)",
+            (target, endpoint_count, request_count),
+        )
+        self.connection.commit()
+        assert cur.lastrowid is not None, "INSERT into scans did not produce a rowid"
+        return cur.lastrowid
+
+    def record_findings(self, scan_id: int, findings: Iterable[Finding]) -> None:
+        for finding in findings:
+            self.connection.execute(
+                """INSERT OR REPLACE INTO findings
+                (finding_id, scan_id, state, finding_type, endpoint, method, resource_value,
+                 owner_session, test_session, evidence_dir, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    finding.finding_id, scan_id, finding.state.value, finding.type.value,
+                    finding.endpoint, finding.method, finding.resource_value,
+                    finding.owner_session, finding.test_session, finding.evidence_dir,
+                    finding.model_dump_json(),
+                ),
+            )
+        self.connection.commit()
+
+    def record_resources(self, scan_id: int, resources: Iterable[ResourceRef]) -> None:
+        for resource in resources:
+            self.connection.execute(
+                "INSERT OR IGNORE INTO resources VALUES (?, ?, ?, ?, ?)",
+                (scan_id, resource.kind, resource.value, resource.owner_session, resource.location),
+            )
+        self.connection.commit()
+
+    def list_findings(self) -> list[Finding]:
+        rows = self.connection.execute("SELECT payload_json FROM findings ORDER BY finding_id").fetchall()
+        return [Finding.model_validate_json(row["payload_json"]) for row in rows]
+
+    def close(self) -> None:
+        self.connection.close()

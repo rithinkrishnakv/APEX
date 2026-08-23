@@ -1,0 +1,8 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "APEX local test API", "version": "1.0"},
+  "paths": {
+    "/api/orders/{order_id}": {"get": {"summary": "Vulnerable order lookup", "parameters": [{"name": "order_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order", "content": {"application/json": {"schema": {"type": "object"}}}}}}},
+    "/api/secure/orders/{order_id}": {"get": {"summary": "Ownership checked order lookup", "parameters": [{"name": "order_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order", "content": {"application/json": {"schema": {"type": "object"}}}}, "403": {"description": "Forbidden"}}}}
+  }
+}

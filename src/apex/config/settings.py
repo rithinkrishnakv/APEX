@@ -1,0 +1,89 @@
+# src/apex/config/settings.py
+"""Scan configuration with conservative, safe defaults."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+DEFAULT_DYNAMIC_FIELDS = [
+    "timestamp",
+    "created_at",
+    "updated_at",
+    "createdAt",
+    "updatedAt",
+    "request_id",
+    "requestId",
+    "trace_id",
+    "traceId",
+    "nonce",
+    "date",
+    "server_time",
+    "served_at",
+    "etag",
+]
+
+DEFAULT_IDENTITY_FIELDS = [
+    "user_id",
+    "userId",
+    "owner_id",
+    "ownerId",
+    "account_id",
+    "accountId",
+    "customer_id",
+    "customerId",
+    "tenant_id",
+    "tenantId",
+    "organization_id",
+]
+
+DEFAULT_IGNORED_FIELDS = ["request_id", "trace_id", "nonce", "served_at"]
+
+ID_PARAM_HINTS = [
+    "id",
+    "uuid",
+    "guid",
+    "user",
+    "account",
+    "tenant",
+    "organization",
+    "org",
+    "order",
+    "customer",
+    "resource",
+    "object",
+]
+
+
+class ScanConfig(BaseModel):
+    base_url: str | None = None
+    allowed_hosts: list[str] = Field(default_factory=list)
+    rate_limit: float = 5.0
+    max_requests: int = 500
+    timeout: float = 10.0
+    concurrency: int = 1
+    repeats: int = 3
+    max_response_bytes: int = 1_000_000
+    output_dir: str = "evidence"
+    database_path: str = "apex.db"
+    log_level: str = "normal"
+    include_secrets: bool = False
+    verify_tls: bool = True
+    follow_redirects: bool = False
+    allowed_impact: list[str] = Field(default_factory=lambda: ["READ_ONLY"])
+    dynamic_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_DYNAMIC_FIELDS))
+    identity_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IDENTITY_FIELDS))
+    ignored_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IGNORED_FIELDS))
+    sensitive_fields: list[str] = Field(
+        default_factory=lambda: [
+            "email",
+            "password",
+            "shipping_address",
+            "address",
+            "ssn",
+            "phone",
+            "order_total",
+            "total",
+            "card",
+            "token",
+        ]
+    )

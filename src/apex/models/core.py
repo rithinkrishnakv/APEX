@@ -1,0 +1,144 @@
+# src/apex/models/core.py
+"""Core data models shared across the engine."""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ParamLocation(str, Enum):
+    PATH = "path"
+    QUERY = "query"
+    HEADER = "header"
+    COOKIE = "cookie"
+
+
+class ImpactClass(str, Enum):
+    READ_ONLY = "READ_ONLY"
+    LOW_IMPACT = "LOW_IMPACT"
+    STATE_CHANGING = "STATE_CHANGING"
+    DESTRUCTIVE = "DESTRUCTIVE"
+
+
+class Identity(BaseModel):
+    """Researcher-supplied identity metadata for a session."""
+
+    label: str = ""
+    user_id: str | None = None
+    tenant_id: str | None = None
+    account_id: str | None = None
+    role: str | None = None
+
+    def as_owner_values(self) -> dict[str, str]:
+        """Return a mapping of owner-field hints to this identity's values."""
+        out: dict[str, str] = {}
+        if self.user_id is not None:
+            out["user_id"] = str(self.user_id)
+        if self.account_id is not None:
+            out["account_id"] = str(self.account_id)
+        if self.tenant_id is not None:
+            out["tenant_id"] = str(self.tenant_id)
+        return out
+
+
+class SessionSpec(BaseModel):
+    """On-disk session definition (credentials + identity + known resources)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str
+    base_url: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    cookies: dict[str, str] = Field(default_factory=dict)
+    identity: Identity = Field(default_factory=Identity)
+    known_resources: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class Parameter(BaseModel):
+    name: str
+    location: ParamLocation
+    required: bool = False
+    json_schema: dict[str, Any] = Field(default_factory=dict)
+    description: str | None = None
+
+
+class ResponseSpec(BaseModel):
+    status: str
+    content_type: str | None = None
+    json_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class Endpoint(BaseModel):
+    path: str
+    method: str
+    operation_id: str | None = None
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    parameters: list[Parameter] = Field(default_factory=list)
+    request_body_schema: dict[str, Any] = Field(default_factory=dict)
+    responses: list[ResponseSpec] = Field(default_factory=list)
+    security: list[dict[str, list[str]]] = Field(default_factory=list)
+
+    def path_parameters(self) -> list[Parameter]:
+        return [p for p in self.parameters if p.location == ParamLocation.PATH]
+
+
+class SurfaceCandidate(BaseModel):
+    endpoint: Endpoint
+    score: int
+    reasons: list[str] = Field(default_factory=list)
+    identifier_params: list[Parameter] = Field(default_factory=list)
+    impact: ImpactClass = ImpactClass.READ_ONLY
+
+
+class ResourceRef(BaseModel):
+    """A concrete resource identifier observed or known to belong to a session."""
+
+    kind: str
+    value: str
+    location: str = "known"
+    owner_session: str
+    evidence: str = ""
+
+    def key(self) -> tuple[str, str]:
+        return (self.kind, self.value)
+
+
+class NormalizedResponse(BaseModel):
+    request_url: str
+    status: int
+    headers: dict[str, str] = Field(default_factory=dict)
+    content_type: str | None = None
+    text: str = ""
+    json_body: Any | None = None
+    truncated: bool = False
+    error: str | None = None
+
+
+class PreparedRequest(BaseModel):
+    """A request ready for execution, with no expectation that it is safe to log."""
+
+    method: str
+    url: str
+    headers: dict[str, str] = Field(default_factory=dict)
+    params: dict[str, str] = Field(default_factory=dict)
+    json_body: Any | None = None
+
+
+class MutationRecord(BaseModel):
+    """Exactly what was changed between an original and mutated request."""
+
+    kind: str
+    location: str
+    field: str
+    before: str | None = None
+    after: str | None = None
+    note: str = ""
+
+    def describe(self) -> str:
+        if self.kind == "auth-context":
+            return f"authentication context: {self.before} -> {self.after}"
+        return f"{self.location}.{self.field}: {self.before} -> {self.after}"

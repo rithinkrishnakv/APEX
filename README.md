@@ -29,7 +29,7 @@ Use APEX only on APIs you own or are explicitly authorized to assess. The defaul
 Requires Python 3.10 or newer.
 
 ```bash
-git clone <your-fork-or-clone-url> apex
+git clone https://github.com/rithinkrishnakv/APEX.git
 cd apex
 python -m venv .venv
 # PowerShell

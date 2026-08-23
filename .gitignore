@@ -34,7 +34,6 @@ evidence/
 
 # Local session credentials / authentication data
 *.local.json
-sessions/
 session*.local.json
 
 # Environment / secrets

@@ -30,7 +30,7 @@ htmlcov/
 apex.db
 
 # APEX-generated evidence
-evidence/
+/evidence/
 
 # Local session credentials / authentication data
 *.local.json

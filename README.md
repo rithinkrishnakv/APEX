@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/apex-banner.png" alt="APEX — Authorization Pentesting Explorer" width="100%">
+  <img src="./assets/Apex-banner.png" alt="APEX — Authorization Pentesting Explorer" width="100%">
 </p>
 
 # APEX

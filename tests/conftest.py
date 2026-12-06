@@ -33,3 +33,15 @@ def sessions(vulnerable_api):
         SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red"), known_resources={"order": ["1"]}),
         SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue")),
     ]
+
+
+@pytest.fixture()
+def role_sessions(vulnerable_api):
+    """Two member sessions and one admin session for V2 function tests."""
+    from apex.models.core import Identity, SessionSpec
+
+    return [
+        SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red", role="member"), known_resources={"order": ["1"]}),
+        SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue", role="member")),
+        SessionSpec(name="admin", base_url=vulnerable_api, headers={"Authorization": "Bearer token-admin"}, identity=Identity(user_id="carol", tenant_id="red", role="admin")),
+    ]

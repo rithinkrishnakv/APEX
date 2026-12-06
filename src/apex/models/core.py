@@ -94,6 +94,21 @@ class SurfaceCandidate(BaseModel):
     impact: ImpactClass = ImpactClass.READ_ONLY
 
 
+class FunctionCandidate(BaseModel):
+    """A function-level (non-resource) endpoint with privilege evidence.
+
+    Function-level endpoints invoke an operation — administration, export,
+    moderation — rather than retrieving a single identified resource. The
+    signals are the deterministic evidence APEX found in the specification;
+    they say nothing about how the live API behaves.
+    """
+
+    endpoint: Endpoint
+    signals: list[str] = Field(default_factory=list)
+    scopes: list[str] = Field(default_factory=list)
+    requires_resource: bool = False
+
+
 class ResourceRef(BaseModel):
     """A concrete resource identifier observed or known to belong to a session."""
 

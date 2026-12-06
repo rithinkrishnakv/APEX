@@ -9,17 +9,20 @@ from urllib.parse import urlparse
 
 from apex.config.settings import ScanConfig
 from apex.diff.compare import compare_responses
+from apex.discovery.functions import discover_functions
 from apex.discovery.resources import extract_resources, known_resources
 from apex.discovery.surface import discover_surface
 from apex.evidence.store import EvidenceStore
 from apex.http.client import BudgetExceeded, HttpClient
-from apex.models.core import Endpoint, PreparedRequest, ResourceRef, SessionSpec
-from apex.models.findings import Finding
+from apex.models.core import Endpoint, FunctionCandidate, PreparedRequest, ResourceRef, SessionSpec
+from apex.models.findings import Finding, FindingType
 from apex.mutation.engine import auth_context_mutation, fill_path
 from apex.openapi.parser import parse_openapi
 from apex.properties.ownership import analyze_ownership
+from apex.properties.roles import RoleExpectation, build_role_matrix, find_role_values
 from apex.safety.governor import is_allowed
 from apex.storage.database import ScanDatabase
+from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
 
 
@@ -27,6 +30,7 @@ from apex.verification.bola import verify_bola
 class ScanResult:
     endpoints: list[Endpoint] = field(default_factory=list)
     candidates: int = 0
+    function_candidates: int = 0
     resources: list[ResourceRef] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     requests_made: int = 0
@@ -74,8 +78,14 @@ def _resources_for_endpoint(resources: list[ResourceRef], endpoint: Endpoint) ->
     return selected
 
 
-def _request_for(session: SessionSpec, endpoint: Endpoint, resource: ResourceRef) -> PreparedRequest:
-    path_values = {parameter.name: resource.value for parameter in endpoint.path_parameters()}
+def _request_for(
+    session: SessionSpec, endpoint: Endpoint, resource: ResourceRef | None = None
+) -> PreparedRequest:
+    path_values = (
+        {parameter.name: resource.value for parameter in endpoint.path_parameters()}
+        if resource is not None
+        else {}
+    )
     path, _ = fill_path(endpoint.path, path_values)
     headers = dict(session.headers)
     if session.cookies:
@@ -187,6 +197,9 @@ class ApexEngine:
                     )
                     finding.evidence_dir = str(evidence_dir)
                     result.findings.append(finding)
+            finding_number = self._function_tests(
+                endpoints, sessions, resources, client, store, result, finding_number
+            )
         finally:
             result.requests_made = client.requests_made
             client.close()
@@ -199,3 +212,147 @@ class ApexEngine:
         finally:
             database.close()
         return result
+
+    def _function_tests(
+        self,
+        endpoints: list[Endpoint],
+        sessions: list[SessionSpec],
+        resources: list[ResourceRef],
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> int:
+        """Run V2 function-level (BFLA) and role-boundary experiments.
+
+        For each privileged function candidate, one reference response is
+        taken from a session the role matrix expects to be privileged (or,
+        when no session is privileged, from the first session — in which
+        case classification caps below CONFIRMED by construction). Every
+        other session outside the boundary then replays the function, and
+        its responses are evaluated as BFLA evidence first; only when the
+        BFLA claim does not hold is the same experiment evaluated for a
+        role-boundary contradiction, so one experiment never produces two
+        findings claiming the same access in different words.
+        """
+        candidates = [
+            candidate
+            for candidate in discover_functions(endpoints)
+            if is_allowed(candidate.endpoint, self.config)
+        ]
+        result.function_candidates = len(candidates)
+        matrix = build_role_matrix(sessions, candidates, self.config.privileged_roles)
+        dynamic = set(self.config.dynamic_fields + self.config.ignored_fields)
+
+        def expectation_of(session: SessionSpec, candidate: FunctionCandidate) -> RoleExpectation:
+            cell = matrix.cell_for(session.name, candidate.endpoint.method, candidate.endpoint.path)
+            return cell.expectation if cell is not None else RoleExpectation.UNKNOWN
+
+        for candidate in candidates:
+            endpoint = candidate.endpoint
+            targets: list[ResourceRef | None] = [None]
+            if candidate.requires_resource:
+                matched = _resources_for_endpoint(resources, endpoint)
+                if not matched:
+                    # Parameterized function routes are only exercised with a
+                    # known resource, mirroring the conservative BOLA rule.
+                    continue
+                targets = list(matched)
+            for resource in targets:
+                reference = next(
+                    (s for s in sessions if expectation_of(s, candidate) == RoleExpectation.PRIVILEGED),
+                    None,
+                )
+                baseline_status: int | None = None
+                if reference is None:
+                    reference = sessions[0]
+                reference_request = _request_for(reference, endpoint, resource)
+                try:
+                    reference_response = client.request(
+                        reference_request.method, reference_request.url, reference_request.headers
+                    )
+                except BudgetExceeded as exc:
+                    result.warnings.append(str(exc))
+                    return finding_number
+                if expectation_of(reference, candidate) == RoleExpectation.PRIVILEGED:
+                    baseline_status = reference_response.status
+                for actor in sessions:
+                    if actor.name == reference.name:
+                        continue
+                    cell = matrix.cell_for(actor.name, endpoint.method, endpoint.path)
+                    expectation = cell.expectation if cell is not None else RoleExpectation.UNKNOWN
+                    if expectation == RoleExpectation.PRIVILEGED:
+                        continue
+                    actor_request = _request_for(actor, endpoint, resource)
+                    responses = []
+                    try:
+                        for _ in range(self.config.repeats):
+                            responses.append(
+                                client.request(actor_request.method, actor_request.url, actor_request.headers)
+                            )
+                    except BudgetExceeded as exc:
+                        result.warnings.append(str(exc))
+                        return finding_number
+                    first = responses[0]
+                    statuses = [response.status for response in responses]
+                    diff = compare_responses(
+                        reference_response, first, dynamic, self.config.sensitive_fields
+                    )
+                    # Ownership is checked against every session here: the
+                    # role-boundary question is precisely whether the data
+                    # names a session other than the actor.
+                    ownership = analyze_ownership(first.json_body, self.config.identity_fields, sessions)
+                    role_values = find_role_values(first.json_body, self.config.role_fields)
+                    if role_values:
+                        ownership.notes.append(
+                            f"response role field evidence: {', '.join(role_values)}"
+                        )
+                    extra = {
+                        "comparison_notes": diff.notes,
+                        "candidate_signals": candidate.signals,
+                        "role_expectation": expectation.value,
+                        "role_basis": cell.basis if cell is not None else [],
+                    }
+                    state, reason = verify_bfla(baseline_status, statuses, diff, expectation.value)
+                    finding_type = FindingType.BFLA
+                    owner_session = reference.name
+                    expected = "Authorization denied"
+                    if state.value == "FALSE_POSITIVE":
+                        accessed = any(
+                            200 <= response.status < 300
+                            and (response.json_body not in (None, {}, []) or bool(response.text))
+                            for response in responses
+                        )
+                        state, reason = verify_role_boundary(
+                            statuses, ownership, accessed, expectation.value, actor.name
+                        )
+                        finding_type = FindingType.ROLE_BOUNDARY
+                        owner_session = ownership.matches_session or reference.name
+                        expected = "Response ownership confined to the actor's session"
+                    if state.value == "FALSE_POSITIVE":
+                        continue
+                    finding_number += 1
+                    finding = Finding(
+                        finding_id=f"FINDING-{finding_number:04d}", type=finding_type, state=state,
+                        endpoint=endpoint.path, method=endpoint.method,
+                        resource_kind=resource.kind if resource is not None else "function",
+                        resource_value=(
+                            resource.value
+                            if resource is not None
+                            else (endpoint.operation_id or endpoint.path)
+                        ),
+                        owner_session=owner_session, test_session=actor.name, expected=expected,
+                        observed=f"Session {actor.name} received HTTP {first.status}",
+                        sensitive_fields=diff.shared_sensitive,
+                        reproduction_success=sum(200 <= s < 300 for s in statuses),
+                        reproduction_total=len(responses), ownership=ownership, reason=reason,
+                    )
+                    mutations = [auth_context_mutation(reference, actor)]
+                    finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+                    evidence_dir = store.write(
+                        finding, reference_request, actor_request, reference_response, first,
+                        mutations, extra,
+                    )
+                    finding.evidence_dir = str(evidence_dir)
+                    result.findings.append(finding)
+        return finding_number

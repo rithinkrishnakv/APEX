@@ -54,6 +54,19 @@ ID_PARAM_HINTS = [
 ]
 
 
+DEFAULT_PRIVILEGED_ROLES = [
+    "admin",
+    "administrator",
+    "superuser",
+    "root",
+    "operator",
+    "manager",
+    "system",
+]
+
+DEFAULT_ROLE_FIELDS = ["role", "user_role", "account_role", "roles"]
+
+
 class ScanConfig(BaseModel):
     base_url: str | None = None
     allowed_hosts: list[str] = Field(default_factory=list)
@@ -72,6 +85,8 @@ class ScanConfig(BaseModel):
     allowed_impact: list[str] = Field(default_factory=lambda: ["READ_ONLY"])
     dynamic_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_DYNAMIC_FIELDS))
     identity_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IDENTITY_FIELDS))
+    privileged_roles: list[str] = Field(default_factory=lambda: list(DEFAULT_PRIVILEGED_ROLES))
+    role_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_ROLE_FIELDS))
     ignored_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IGNORED_FIELDS))
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [

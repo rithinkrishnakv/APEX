@@ -17,6 +17,8 @@ class FindingState(str, Enum):
 
 class FindingType(str, Enum):
     BOLA = "BOLA"
+    BFLA = "BFLA"
+    ROLE_BOUNDARY = "ROLE_BOUNDARY"
 
 
 class OwnershipEvidenceModel(BaseModel):

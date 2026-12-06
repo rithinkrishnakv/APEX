@@ -1,8 +1,129 @@
 {
+  "info": {
+    "title": "APEX local test API",
+    "version": "2.0"
+  },
   "openapi": "3.0.3",
-  "info": {"title": "APEX local test API", "version": "1.0"},
   "paths": {
-    "/api/orders/{order_id}": {"get": {"summary": "Vulnerable order lookup", "parameters": [{"name": "order_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order", "content": {"application/json": {"schema": {"type": "object"}}}}}}},
-    "/api/secure/orders/{order_id}": {"get": {"summary": "Ownership checked order lookup", "parameters": [{"name": "order_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Order", "content": {"application/json": {"schema": {"type": "object"}}}}, "403": {"description": "Forbidden"}}}}
+    "/api/admin/export": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Export"
+          }
+        },
+        "summary": "Admin-owned export served to any authenticated session",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/reports": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Report"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Admin report function with role enforcement",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/users": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "User list"
+          }
+        },
+        "summary": "Admin user listing with no role check",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/orders/{order_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Order"
+          }
+        },
+        "summary": "Vulnerable order lookup"
+      }
+    },
+    "/api/secure/orders/{order_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Order"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Ownership checked order lookup"
+      }
+    }
   }
 }

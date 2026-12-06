@@ -1,0 +1,14 @@
+{
+  "base_url": "http://127.0.0.1:5005",
+  "headers": {
+    "Authorization": "Bearer token-admin"
+  },
+  "identity": {
+    "label": "Carol",
+    "role": "admin",
+    "tenant_id": "red",
+    "user_id": "carol"
+  },
+  "known_resources": {},
+  "name": "session-admin"
+}

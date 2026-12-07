@@ -4,7 +4,7 @@
 
 # APEX
 
-APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata.
+APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries.
 
 It is designed to investigate BOLA/IDOR-style cross-user object access and broken function-level authorization. It is not an AI product, a proxy, or a vulnerability scanner for targets you do not control or have explicit permission to test.
 
@@ -26,6 +26,14 @@ It is designed to investigate BOLA/IDOR-style cross-user object access and broke
 - Reports `BFLA` only when an outside-boundary session reproducibly invokes the function and receives the baseline's normalized response. Without a privileged baseline session, the same evidence caps at `LIKELY`.
 - Reports `ROLE_BOUNDARY` when a response's ownership evidence names a different session than the actor while the actor sits outside the function's role boundary — including functions whose per-role representations differ too much for a body comparison.
 - Records the role expectation, its basis, and the discovery signals in each function finding's evidence metadata.
+
+## What V3 adds
+
+- Models tenant identity from session metadata (`identity.tenant_id`); the tenant boundary is an input to an experiment, never inferred from an observed response or status code.
+- Replays each known resource across every session whose declared tenant differs from the resource owner's tenant — in both directions, for every tenant pair — using only read-only `GET` requests.
+- Reports `TENANT_ISOLATION` only when the actor's response carries tenant fields naming a foreign tenant (the owner's tenant, or another tenant's), with high confidence requiring the foreign value to match a configured session's declared tenant. A per-tenant representation that differs from the owner's still confirms: the leak lives in the tenant fields, not in body equality.
+- Cross-tenant access to an identical representation that carries no tenant fields is `UNPROVEN`, and a response naming only the actor's own tenant is the boundary working — never a finding. Tenant evidence is read only from successful responses, so an enforcement error naming the other tenant is not mistaken for a leak.
+- Records the owner/actor tenants and the full tenant evidence (observed values, foreign values, matched sessions, confidence) in each tenant finding's evidence metadata. One access can violate two properties at once — object ownership and tenant isolation — so a cross-tenant access may produce both a `BOLA` and a `TENANT_ISOLATION` finding, each with its own evidence.
 
 APEX still does not automate state-changing methods, tenant workflow testing, browser traffic capture, or YAML parsing. These are deliberate future extension points, not claimed capabilities.
 
@@ -60,7 +68,7 @@ Terminal 2:
 apex scan --spec examples/openapi.json --session examples/session-a.json --session examples/session-b.json --session examples/session-admin.json
 ```
 
-The supplied sessions contain only fixture tokens. The expected result is one confirmed BOLA finding for `/api/orders/{order_id}`, confirmed BFLA findings for `/api/admin/users` (both member sessions), confirmed role-boundary findings for `/api/admin/export` (both member sessions), and no findings for `/api/secure/orders/{order_id}` or the role-enforced `/api/admin/reports`.
+The supplied sessions contain only fixture tokens. The expected result is two confirmed BOLA findings — `/api/orders/{order_id}` and `/api/tenants/{tenant_id}/users`, both session b reading session a's resources — four confirmed tenant-isolation findings — order 1 read by session b, order 2 read by sessions a and admin, and the red tenant user list read by session b — confirmed BFLA findings for `/api/admin/users` (both member sessions), confirmed role-boundary findings for `/api/admin/export` (both member sessions), and no findings for `/api/secure/orders/{order_id}`, `/api/secure/tenants/{tenant_id}/users`, or the role-enforced `/api/admin/reports`.
 
 For CI or tooling use JSON output:
 
@@ -83,7 +91,7 @@ A scan exits with `1` if it produces a confirmed finding, `0` if it does not, an
 }
 ```
 
-Keep real session files outside source control. `known_resources` are researcher-supplied IDs known to belong to the first session; they are essential ownership context when the API does not expose owner fields. `identity.role` drives the V2 role-boundary matrix: sessions whose role is a configured privileged role (default `admin`, `administrator`, `superuser`, `root`, `operator`, `manager`, `system`) or matches a declared security scope are expected to invoke privileged functions; any other declared role is expected to be denied, and a session with no role metadata has no expectation and can never produce a confirmed function finding.
+Keep real session files outside source control. `known_resources` are researcher-supplied IDs known to belong to the first session; they are essential ownership context when the API does not expose owner fields. `identity.role` drives the V2 role-boundary matrix: sessions whose role is a configured privileged role (default `admin`, `administrator`, `superuser`, `root`, `operator`, `manager`, `system`) or matches a declared security scope are expected to invoke privileged functions; any other declared role is expected to be denied, and a session with no role metadata has no expectation and can never produce a confirmed function finding. `identity.tenant_id` drives the V3 tenant-isolation pass: resources are replayed across every pair of sessions with different declared tenants, and a session with no tenant metadata never produces a tenant finding.
 
 ## Commands
 
@@ -101,7 +109,7 @@ Scan tuning options: `--rate-limit`, `--max-requests`, `--timeout`, `--concurren
 
 | State | Meaning |
 | --- | --- |
-| `CONFIRMED` | Session A accessed its object, Session B could reproducibly access it, and high-confidence ownership evidence ties the object to A. For function tests: a session outside the role boundary reproducibly invoked the function and received the privileged baseline response (BFLA), or reproducibly received data whose ownership evidence names another session (ROLE_BOUNDARY). |
+| `CONFIRMED` | Session A accessed its object, Session B could reproducibly access it, and high-confidence ownership evidence ties the object to A. For function tests: a session outside the role boundary reproducibly invoked the function and received the privileged baseline response (BFLA), or reproducibly received data whose ownership evidence names another session (ROLE_BOUNDARY). For tenant tests: a session in another tenant reproducibly received data whose tenant fields name a foreign tenant (TENANT_ISOLATION). |
 | `LIKELY` | Cross-session access and ownership evidence exist, but not every replay succeeded. |
 | `UNPROVEN` | Cross-session access exists but the engine cannot reliably establish object ownership. |
 | `FALSE_POSITIVE` | The experiment did not establish accessible unauthorized data; such results are not emitted as scan findings. |
@@ -128,12 +136,12 @@ OpenAPI JSON + Sessions
           ↓
 surface + function discovery → known/observed resources → read-only request replay
           ↓
-response normalization + differential comparison + ownership/role analysis
+response normalization + differential comparison + ownership/role/tenant analysis
           ↓
-deterministic BOLA/BFLA/role-boundary classification → SQLite + redacted evidence
+deterministic BOLA/BFLA/role-boundary/tenant-isolation classification → SQLite + redacted evidence
 ```
 
-The modules under `src/apex/verification`, `properties`, `mutation`, and `findings` form the intended extension seams for tenant checks, workflow tests, and additional protocols.
+The modules under `src/apex/verification`, `properties`, `mutation`, and `findings` form the intended extension seams for workflow tests and additional protocols.
 
 ## Test and quality checks
 
@@ -143,16 +151,16 @@ ruff check src tests
 mypy src
 ```
 
-The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function.
+The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function. The V3 tenant tests confirm cross-tenant leaks on the order and tenant-user routes in both directions, emit nothing for the tenant-enforced routes, and never flag same-tenant sessions or sessions without tenant metadata.
 
 ## Limitations
 
-APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. It does not send destructive or state-changing requests. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
+APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. Tenant boundaries come only from researcher-supplied `tenant_id` metadata, and a tenant finding requires tenant fields in the response naming a foreign tenant — a resource whose representation carries no tenant fields can show cross-tenant access but never confirms as a tenant leak. It does not send destructive or state-changing requests. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
 
 ## Roadmap
 
 - V2: BFLA and role-boundary tests — **done** (2.0.0)
-- V3: tenant isolation rules
+- V3: tenant isolation rules — **done** (3.0.0)
 - V4: safe workflow/state mutation
 - V5: authorization invariants
 - V6: cross-finding attack-chain composition

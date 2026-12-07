@@ -19,12 +19,24 @@ class FindingType(str, Enum):
     BOLA = "BOLA"
     BFLA = "BFLA"
     ROLE_BOUNDARY = "ROLE_BOUNDARY"
+    TENANT_ISOLATION = "TENANT_ISOLATION"
 
 
 class OwnershipEvidenceModel(BaseModel):
     owner_field: str | None = None
     owner_value: str | None = None
     matches_session: str | None = None
+    confidence: str = "none"
+    notes: list[str] = Field(default_factory=list)
+
+
+class TenantEvidenceModel(BaseModel):
+    """Which tenants a response's tenant fields name, relative to the actor."""
+
+    tenant_field: str | None = None
+    observed_values: list[str] = Field(default_factory=list)
+    foreign_values: list[str] = Field(default_factory=list)
+    matches_sessions: list[str] = Field(default_factory=list)
     confidence: str = "none"
     notes: list[str] = Field(default_factory=list)
 
@@ -45,6 +57,7 @@ class Finding(BaseModel):
     reproduction_success: int = 0
     reproduction_total: int = 0
     ownership: OwnershipEvidenceModel = Field(default_factory=OwnershipEvidenceModel)
+    tenant: TenantEvidenceModel = Field(default_factory=TenantEvidenceModel)
     evidence_dir: str | None = None
     reason: str = ""
 

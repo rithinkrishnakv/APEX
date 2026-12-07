@@ -15,15 +15,17 @@ from apex.discovery.surface import discover_surface
 from apex.evidence.store import EvidenceStore
 from apex.http.client import BudgetExceeded, HttpClient
 from apex.models.core import Endpoint, FunctionCandidate, PreparedRequest, ResourceRef, SessionSpec
-from apex.models.findings import Finding, FindingType
+from apex.models.findings import Finding, FindingType, TenantEvidenceModel
 from apex.mutation.engine import auth_context_mutation, fill_path
 from apex.openapi.parser import parse_openapi
 from apex.properties.ownership import analyze_ownership
 from apex.properties.roles import RoleExpectation, build_role_matrix, find_role_values
+from apex.properties.tenants import analyze_tenant_evidence, tenant_of
 from apex.safety.governor import is_allowed
 from apex.storage.database import ScanDatabase
 from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
+from apex.verification.tenant import verify_tenant_isolation
 
 
 @dataclass
@@ -31,6 +33,7 @@ class ScanResult:
     endpoints: list[Endpoint] = field(default_factory=list)
     candidates: int = 0
     function_candidates: int = 0
+    tenant_candidates: int = 0
     resources: list[ResourceRef] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     requests_made: int = 0
@@ -197,6 +200,9 @@ class ApexEngine:
                     )
                     finding.evidence_dir = str(evidence_dir)
                     result.findings.append(finding)
+            finding_number = self._tenant_tests(
+                endpoints, sessions, resources, client, store, result, finding_number
+            )
             finding_number = self._function_tests(
                 endpoints, sessions, resources, client, store, result, finding_number
             )
@@ -212,6 +218,139 @@ class ApexEngine:
         finally:
             database.close()
         return result
+
+    def _tenant_tests(
+        self,
+        endpoints: list[Endpoint],
+        sessions: list[SessionSpec],
+        resources: list[ResourceRef],
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> int:
+        """Run V3 cross-tenant resource experiments.
+
+        For every resource, each session whose declared tenant differs
+        from the resource owner's tenant replays the owner's request.
+        The finding is judged on the tenant fields the actor's response
+        carries, not on status codes and not on body equality alone: a
+        resource whose representation carries no tenant fields can show
+        cross-tenant access but never confirms as a tenant leak, and a
+        response naming only the actor's own tenant is the boundary
+        working. This is deliberately a separate pass from the BOLA loop:
+        one access can violate two properties at once — object ownership
+        and tenant isolation — and each finding carries its own evidence.
+        Only GET resource endpoints are exercised, mirroring V1.
+        """
+        candidates = [
+            candidate
+            for candidate in discover_surface(endpoints)
+            if is_allowed(candidate.endpoint, self.config)
+        ]
+        by_name = {session.name: session for session in sessions}
+        tenant_resources = list(resources)
+        seen_keys = {resource.key() for resource in tenant_resources}
+        for session in sessions:
+            for ref in known_resources(session.known_resources, session.name):
+                if ref.key() not in seen_keys:
+                    seen_keys.add(ref.key())
+                    tenant_resources.append(ref)
+        dynamic = set(self.config.dynamic_fields + self.config.ignored_fields)
+
+        for candidate in candidates:
+            endpoint = candidate.endpoint
+            if endpoint.method != "GET" or not endpoint.path_parameters():
+                continue
+            for resource in _resources_for_endpoint(tenant_resources, endpoint):
+                owner = by_name.get(resource.owner_session)
+                if owner is None:
+                    continue
+                owner_tenant = tenant_of(owner)
+                if owner_tenant is None:
+                    continue
+                actors = [
+                    session
+                    for session in sessions
+                    if session.name != owner.name
+                    and tenant_of(session) is not None
+                    and tenant_of(session) != owner_tenant
+                ]
+                if not actors:
+                    continue
+                owner_request = _request_for(owner, endpoint, resource)
+                try:
+                    owner_response = client.request(
+                        owner_request.method, owner_request.url, owner_request.headers
+                    )
+                except BudgetExceeded as exc:
+                    result.warnings.append(str(exc))
+                    return finding_number
+                for actor in actors:
+                    actor_tenant = tenant_of(actor)
+                    actor_request = _request_for(actor, endpoint, resource)
+                    responses = []
+                    try:
+                        for _ in range(self.config.repeats):
+                            responses.append(
+                                client.request(
+                                    actor_request.method, actor_request.url, actor_request.headers
+                                )
+                            )
+                    except BudgetExceeded as exc:
+                        result.warnings.append(str(exc))
+                        return finding_number
+                    result.tenant_candidates += 1
+                    first = responses[0]
+                    statuses = [response.status for response in responses]
+                    diff = compare_responses(
+                        owner_response, first, dynamic, self.config.sensitive_fields
+                    )
+                    # Tenant evidence is read only from a successful
+                    # response: an enforcement error naming the other
+                    # tenant (e.g. a 403 "tenant blue cannot access
+                    # tenant red") is the boundary working, not a leak.
+                    if 200 <= first.status < 300:
+                        tenant_evidence = analyze_tenant_evidence(
+                            first.json_body, self.config.tenant_fields, sessions, actor.name
+                        )
+                    else:
+                        tenant_evidence = TenantEvidenceModel(
+                            notes=["no successful response to analyze for tenant evidence"]
+                        )
+                    state, reason = verify_tenant_isolation(
+                        owner_response.status, statuses, tenant_evidence, diff,
+                        actor_tenant, owner_tenant,
+                    )
+                    if state.value == "FALSE_POSITIVE":
+                        continue
+                    finding_number += 1
+                    finding = Finding(
+                        finding_id=f"FINDING-{finding_number:04d}", type=FindingType.TENANT_ISOLATION,
+                        state=state, endpoint=endpoint.path, method=endpoint.method,
+                        resource_kind=resource.kind, resource_value=resource.value,
+                        owner_session=owner.name, test_session=actor.name,
+                        expected="Response tenant fields confined to the actor's own tenant",
+                        observed=f"Session {actor.name} (tenant {actor_tenant}) received HTTP {first.status}",
+                        sensitive_fields=diff.shared_sensitive,
+                        reproduction_success=sum(200 <= s < 300 for s in statuses),
+                        reproduction_total=len(responses), tenant=tenant_evidence, reason=reason,
+                    )
+                    mutations = [auth_context_mutation(owner, actor)]
+                    finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+                    evidence_dir = store.write(
+                        finding, owner_request, actor_request, owner_response, first,
+                        mutations,
+                        {
+                            "comparison_notes": diff.notes,
+                            "candidate_reasons": candidate.reasons,
+                            "owner_tenant": owner_tenant,
+                            "actor_tenant": actor_tenant,
+                        },
+                    )
+                    finding.evidence_dir = str(evidence_dir)
+                    result.findings.append(finding)
+        return finding_number
 
     def _function_tests(
         self,

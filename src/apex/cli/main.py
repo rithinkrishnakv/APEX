@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = {
             "endpoints": len(result.endpoints), "candidates": result.candidates,
             "function_candidates": result.function_candidates,
+            "tenant_candidates": result.tenant_candidates,
             "resources": [resource.model_dump(mode="json") for resource in result.resources],
             "requests_made": result.requests_made, "warnings": result.warnings,
             "findings": [finding.model_dump(mode="json") for finding in result.findings],
@@ -111,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.format == "json":
             _emit(summary, "json")
         else:
-            print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates")
+            print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates; {result.tenant_candidates} cross-tenant experiments")
             print(f"[+] Performed {result.requests_made} authorized requests")
             for result_finding in result.findings:
                 print(result_finding.summary_line())

@@ -66,6 +66,17 @@ DEFAULT_PRIVILEGED_ROLES = [
 
 DEFAULT_ROLE_FIELDS = ["role", "user_role", "account_role", "roles"]
 
+DEFAULT_TENANT_FIELDS = [
+    "tenant_id",
+    "tenantId",
+    "organization_id",
+    "organizationId",
+    "org_id",
+    "orgId",
+    "workspace_id",
+    "workspaceId",
+]
+
 
 class ScanConfig(BaseModel):
     base_url: str | None = None
@@ -87,6 +98,7 @@ class ScanConfig(BaseModel):
     identity_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IDENTITY_FIELDS))
     privileged_roles: list[str] = Field(default_factory=lambda: list(DEFAULT_PRIVILEGED_ROLES))
     role_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_ROLE_FIELDS))
+    tenant_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_TENANT_FIELDS))
     ignored_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IGNORED_FIELDS))
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [

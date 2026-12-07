@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from apex.models.findings import FindingState, OwnershipEvidenceModel
+from apex.models.findings import FindingState, OwnershipEvidenceModel, TenantEvidenceModel
 
 
 def classify_bola(
@@ -142,4 +142,84 @@ def classify_role_boundary(
         FindingState.LIKELY,
         f"session outside the role boundary received data whose ownership evidence names "
         f"session '{ownership.matches_session}', but not on every replay",
+    )
+
+
+def classify_tenant_isolation(
+    *,
+    owner_status: int,
+    test_statuses: list[int],
+    body_accessed: bool,
+    body_matches_owner: bool,
+    tenant_evidence: TenantEvidenceModel,
+    actor_tenant: str | None,
+    owner_tenant: str | None,
+) -> tuple[FindingState, str]:
+    """Classify a cross-tenant resource experiment.
+
+    A confirmation requires a successful owner request, reproducible
+    access by a session of a different declared tenant, and response
+    tenant fields naming a foreign tenant — the leak is visible in what
+    the actor received, not in a status code. Cross-tenant access to an
+    identical representation without any tenant fields is UNPROVEN: the
+    access is observed, but nothing in the response ties the data to a
+    tenant. A response whose tenant fields name only the actor's own
+    tenant is the isolation boundary working, not a violation of it.
+    """
+    if not owner_tenant or not actor_tenant:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "tenant boundary cannot be established; a session declares no tenant_id",
+        )
+    if owner_tenant == actor_tenant:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "sessions belong to the same tenant; no cross-tenant boundary is crossed",
+        )
+    if owner_status < 200 or owner_status >= 300:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "owner-session request did not return a successful response",
+        )
+    successes = sum(200 <= status < 300 for status in test_statuses)
+    if not body_accessed or successes == 0:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "test session was denied or received no accessible response",
+        )
+    if tenant_evidence.foreign_values:
+        names_owner = owner_tenant in tenant_evidence.foreign_values
+        detail = "naming the owner's tenant" if names_owner else "naming another tenant"
+        if tenant_evidence.confidence == "high":
+            if successes == len(test_statuses):
+                return (
+                    FindingState.CONFIRMED,
+                    f"session in another tenant reproducibly received data carrying tenant "
+                    f"fields {detail}",
+                )
+            return (
+                FindingState.LIKELY,
+                f"session in another tenant received data carrying tenant fields {detail}, "
+                f"but not on every replay",
+            )
+        return (
+            FindingState.UNPROVEN,
+            "response carries tenant fields naming no configured session; tenant "
+            "attribution is not established",
+        )
+    if not tenant_evidence.observed_values:
+        if body_matches_owner:
+            return (
+                FindingState.UNPROVEN,
+                "cross-tenant access observed, but the response carries no tenant fields "
+                "tying the data to a tenant",
+            )
+        return (
+            FindingState.FALSE_POSITIVE,
+            "test session received no representation matching the owner's resource and "
+            "no tenant evidence",
+        )
+    return (
+        FindingState.FALSE_POSITIVE,
+        "response tenant fields name only the actor's own tenant",
     )

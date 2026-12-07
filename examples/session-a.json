@@ -3,5 +3,5 @@
   "base_url": "http://127.0.0.1:5005",
   "headers": {"Authorization": "Bearer token-a"},
   "identity": {"label": "Alice", "user_id": "alice", "tenant_id": "red", "role": "member"},
-  "known_resources": {"order": ["1"]}
+  "known_resources": {"order": ["1"], "tenant": ["red"]}
 }

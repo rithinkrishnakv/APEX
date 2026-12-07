@@ -124,6 +124,63 @@
         },
         "summary": "Ownership checked order lookup"
       }
+    },
+    "/api/secure/tenants/{tenant_id}/users": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tenant users"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Tenant checked user listing"
+      }
+    },
+    "/api/tenants/{tenant_id}/users": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tenant users"
+          }
+        },
+        "summary": "Vulnerable tenant user listing"
+      }
     }
   }
 }

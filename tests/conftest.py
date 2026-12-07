@@ -30,8 +30,8 @@ def sessions(vulnerable_api):
     from apex.models.core import Identity, SessionSpec
 
     return [
-        SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red"), known_resources={"order": ["1"]}),
-        SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue")),
+        SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red"), known_resources={"order": ["1"], "tenant": ["red"]}),
+        SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue"), known_resources={"order": ["2"]}),
     ]
 
 
@@ -41,7 +41,7 @@ def role_sessions(vulnerable_api):
     from apex.models.core import Identity, SessionSpec
 
     return [
-        SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red", role="member"), known_resources={"order": ["1"]}),
-        SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue", role="member")),
+        SessionSpec(name="a", base_url=vulnerable_api, headers={"Authorization": "Bearer token-a"}, identity=Identity(user_id="alice", tenant_id="red", role="member"), known_resources={"order": ["1"], "tenant": ["red"]}),
+        SessionSpec(name="b", base_url=vulnerable_api, headers={"Authorization": "Bearer token-b"}, identity=Identity(user_id="bob", tenant_id="blue", role="member"), known_resources={"order": ["2"]}),
         SessionSpec(name="admin", base_url=vulnerable_api, headers={"Authorization": "Bearer token-admin"}, identity=Identity(user_id="carol", tenant_id="red", role="admin")),
     ]

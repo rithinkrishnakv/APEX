@@ -100,6 +100,29 @@ def create_app() -> Flask:
             return jsonify({"owner_id": "carol", "role": "admin", "export": export, **_dynamic()})
         return jsonify({"owner_id": "carol", "export": export, **_dynamic()})
 
+    @app.get("/api/tenants/<tenant_id>/users")
+    def tenant_users(tenant_id: str):
+        """Vulnerable tenant isolation: any authenticated session can list
+        another tenant's users; the response carries the other tenant's
+        tenant_id values, including one user record per member."""
+        if not _user():
+            return jsonify({"error": "unauthorized"}), 401
+        members = [u for u in USERS.values() if u["tenant_id"] == tenant_id]
+        if not members:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        return jsonify({"tenant_id": tenant_id, "users": members, **_dynamic()})
+
+    @app.get("/api/secure/tenants/<tenant_id>/users")
+    def secure_tenant_users(tenant_id: str):
+        """Enforced: a session may only list users of its own tenant."""
+        current = _current()
+        if not current:
+            return jsonify({"error": "unauthorized"}), 401
+        if current["tenant_id"] != tenant_id:
+            return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
+        members = [u for u in USERS.values() if u["tenant_id"] == tenant_id]
+        return jsonify({"tenant_id": tenant_id, "users": members, **_dynamic()})
+
     return app
 
 

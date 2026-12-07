@@ -2,6 +2,12 @@
   <img src="./assets/Apex-banner.png" alt="APEX — Authorization Pentesting Explorer" width="100%">
 </p>
 
+<p align="center">
+  <a href="https://github.com/rithinkrishnakv/APEX/actions/workflows/tests.yml"><img src="https://github.com/rithinkrishnakv/APEX/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
+</p>
+
 # APEX
 
 APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries.
@@ -68,7 +74,13 @@ Terminal 2:
 apex scan --spec examples/openapi.json --session examples/session-a.json --session examples/session-b.json --session examples/session-admin.json
 ```
 
-The supplied sessions contain only fixture tokens. The expected result is two confirmed BOLA findings — `/api/orders/{order_id}` and `/api/tenants/{tenant_id}/users`, both session b reading session a's resources — four confirmed tenant-isolation findings — order 1 read by session b, order 2 read by sessions a and admin, and the red tenant user list read by session b — confirmed BFLA findings for `/api/admin/users` (both member sessions), confirmed role-boundary findings for `/api/admin/export` (both member sessions), and no findings for `/api/secure/orders/{order_id}`, `/api/secure/tenants/{tenant_id}/users`, or the role-enforced `/api/admin/reports`.
+The supplied sessions contain only fixture tokens. The expected result:
+
+- **2 BOLA** — `/api/orders/{order_id}` and `/api/tenants/{tenant_id}/users`, session-b reading session-a's resources
+- **4 TENANT_ISOLATION** — order 1 read by session-b, order 2 read by sessions a and admin, and the red tenant user list read by session-b
+- **2 BFLA** — `/api/admin/users` invoked by both member sessions
+- **2 ROLE_BOUNDARY** — `/api/admin/export` read by both member sessions
+- **No findings** for `/api/secure/orders/{order_id}`, `/api/secure/tenants/{tenant_id}/users`, or the role-enforced `/api/admin/reports`
 
 For CI or tooling use JSON output:
 
@@ -128,6 +140,30 @@ reproduction.md
 ```
 
 All rendered headers, cookie values, bearer tokens, common token-like JSON fields, and generated curl credentials are redacted. Evidence filenames are derived through a path-safe sanitizer.
+
+Example — `metadata.json` from the fixture quick-start run above (trimmed):
+
+```json
+{
+  "finding_id": "FINDING-0001",
+  "type": "BOLA",
+  "state": "CONFIRMED",
+  "endpoint": "/api/orders/{order_id}",
+  "method": "GET",
+  "owner_session": "session-a",
+  "test_session": "session-b",
+  "ownership": {
+    "confidence": "high",
+    "owner_field": "user_id",
+    "owner_value": "alice",
+    "matches_session": "session-a"
+  },
+  "reproduction_success": 3,
+  "reproduction_total": 3,
+  "sensitive_fields": ["email", "order_total"],
+  "reason": "cross-session access was reproducible and ownership is established"
+}
+```
 
 ## Architecture
 

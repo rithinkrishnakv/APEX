@@ -20,6 +20,7 @@ class FindingType(str, Enum):
     BFLA = "BFLA"
     ROLE_BOUNDARY = "ROLE_BOUNDARY"
     TENANT_ISOLATION = "TENANT_ISOLATION"
+    WORKFLOW_MUTATION = "WORKFLOW_MUTATION"
 
 
 class OwnershipEvidenceModel(BaseModel):
@@ -41,6 +42,24 @@ class TenantEvidenceModel(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class WorkflowEvidenceModel(BaseModel):
+    """Evidence for a state-transition experiment on a self-created resource.
+
+    ``state_changed`` is judged from the owner's verification read after
+    the actor's transition, never from the actor's response alone:
+    a 2xx that leaves the resource unchanged proves nothing.
+    ``cleanup_status`` records whether the created resource was removed
+    afterwards ("deleted", "already_gone", "failed", "not_attempted").
+    """
+
+    resource_kind: str = ""
+    resource_id: str = ""
+    transition: str = ""
+    state_changed: bool = False
+    cleanup_status: str = "not_attempted"
+    notes: list[str] = Field(default_factory=list)
+
+
 class Finding(BaseModel):
     finding_id: str
     type: FindingType = FindingType.BOLA
@@ -58,6 +77,7 @@ class Finding(BaseModel):
     reproduction_total: int = 0
     ownership: OwnershipEvidenceModel = Field(default_factory=OwnershipEvidenceModel)
     tenant: TenantEvidenceModel = Field(default_factory=TenantEvidenceModel)
+    workflow: WorkflowEvidenceModel = Field(default_factory=WorkflowEvidenceModel)
     evidence_dir: str | None = None
     reason: str = ""
 

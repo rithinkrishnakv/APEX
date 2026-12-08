@@ -10,7 +10,7 @@
 
 # APEX
 
-APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries.
+APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries. V4 adds safe workflow/state-mutation testing: guarded, reversible create → verify → transition → cleanup cycles on resources the scan itself creates, so authorization checks cover state transitions without ever touching resources the researcher did not create.
 
 It is designed to investigate BOLA/IDOR-style cross-user object access and broken function-level authorization. It is not an AI product, a proxy, or a vulnerability scanner for targets you do not control or have explicit permission to test.
 
@@ -41,11 +41,20 @@ It is designed to investigate BOLA/IDOR-style cross-user object access and broke
 - Cross-tenant access to an identical representation that carries no tenant fields is `UNPROVEN`, and a response naming only the actor's own tenant is the boundary working — never a finding. Tenant evidence is read only from successful responses, so an enforcement error naming the other tenant is not mistaken for a leak.
 - Records the owner/actor tenants and the full tenant evidence (observed values, foreign values, matched sessions, confidence) in each tenant finding's evidence metadata. One access can violate two properties at once — object ownership and tenant isolation — so a cross-tenant access may produce both a `BOLA` and a `TENANT_ISOLATION` finding, each with its own evidence.
 
-APEX still does not automate state-changing methods, tenant workflow testing, browser traffic capture, or YAML parsing. These are deliberate future extension points, not claimed capabilities.
+## What V4 adds
+
+- Plans create → verify → transition → cleanup workflow cycles from the specification **before any request is sent**: a collection `POST` is paired with the single-resource `GET` on the same path and the `PATCH`/`PUT`/`DELETE` endpoints on that resource. `--mutation-dry-run` reports the plans and sends no state-changing request at all.
+- Mutation testing is **off by default** and requires the explicit `--enable-mutation` opt-in. State-changing requests are sent only against resources the scan itself created in the same run, and only after the owner's verification read establishes the created resource belongs to the owner session.
+- Create payloads use only `required` schema fields with synthetic values and never carry identity/ownership fields (`user_id`, `tenant_id`, `role`, …): ownership must come from the authenticated session, never from a client-supplied claim. Each transition changes exactly one scalar field, with the replacement value derived from the field's schema and its observed current value (an enum moves to a different member, a string becomes a synthetic marker, a number increments, a boolean flips).
+- Reports `WORKFLOW_MUTATION` only when a session other than the owner reproducibly applies a transition **and the owner's verification read afterwards confirms the state actually changed**. A `2xx` that leaves the resource unchanged is `UNPROVEN`; a denied actor is not a finding.
+- Every created resource is cleaned up by the owner afterwards and the deletion is verified with a read; a resource whose cleanup cannot be verified is reported as a leftover, never silently dropped. A `DELETE` cleanup endpoint is required for a plan to exist at all — a workflow APEX cannot clean up is never executed — and cleanup `DELETE`s are gated on the run's own created-resource registry, so a known resource can never be deleted.
+- Records the planned workflow, the transition and its before/after state, the state-change evidence, and the cleanup outcome in each workflow finding's evidence metadata.
+
+APEX still does not automate destructive requests against resources it did not create, tenant workflow testing, browser traffic capture, or YAML parsing. These are deliberate future extension points, not claimed capabilities.
 
 ## Safety
 
-Use APEX only on APIs you own or are explicitly authorized to assess. The default safety policy permits only `GET`, `HEAD`, and `OPTIONS`, enforces a same-host two-session model, disables redirect following, retains TLS verification, limits responses to 1 MiB, rate limits at 5 requests/second, and caps scans at 500 requests. Secrets are redacted from logs, JSON metadata, HTTP artifacts, and generated curl examples.
+Use APEX only on APIs you own or are explicitly authorized to assess. The default safety policy permits only `GET`, `HEAD`, and `OPTIONS`, enforces a same-host two-session model, disables redirect following, retains TLS verification, limits responses to 1 MiB, rate limits at 5 requests/second, and caps scans at 500 requests. State-changing requests are disabled by default and require the explicit `--enable-mutation` opt-in; when enabled they run only against resources the scan itself created, with owner-verified ownership before any transition and verified cleanup afterwards. Secrets are redacted from logs, JSON metadata, HTTP artifacts, and generated curl examples.
 
 ## Install
 
@@ -82,6 +91,16 @@ The supplied sessions contain only fixture tokens. The expected result:
 - **2 ROLE_BOUNDARY** — `/api/admin/export` read by both member sessions
 - **No findings** for `/api/secure/orders/{order_id}`, `/api/secure/tenants/{tenant_id}/users`, or the role-enforced `/api/admin/reports`
 
+With mutation testing explicitly enabled, the same scan also runs the V4 workflow pass:
+
+```bash
+apex scan --spec examples/openapi.json --session examples/session-a.json --session examples/session-b.json --session examples/session-admin.json --enable-mutation
+```
+
+- **12 WORKFLOW_MUTATION** — `PATCH` and `DELETE` on `/api/notes/{note_id}` applied by every session other than the note's creator (6 ordered session pairs × 2 transitions), all `CONFIRMED`, every created note verified deleted afterwards
+- **No findings** for `/api/secure/notes/{note_id}` — the ownership-enforced transitions deny every non-owner, and the owner still cleans each note up
+- `--mutation-dry-run` (with `--enable-mutation`) prints the two planned cycles — `[note] POST /api/notes -> GET /api/notes/{note_id} -> PATCH … (status) -> DELETE … -> DELETE … (cleanup)` and its `/api/secure/notes` twin — and sends no state-changing request
+
 For CI or tooling use JSON output:
 
 ```bash
@@ -115,13 +134,13 @@ apex findings  List persisted scan findings from SQLite.
 apex evidence  Print a finding's metadata artifact.
 ```
 
-Scan tuning options: `--rate-limit`, `--max-requests`, `--timeout`, `--concurrency` (reserved for the V1 sequential scheduler), `--repeats`, `--output-dir`, and `--database`.
+Scan tuning options: `--rate-limit`, `--max-requests`, `--timeout`, `--concurrency` (reserved for the V1 sequential scheduler), `--repeats`, `--output-dir`, and `--database`. Mutation testing is opt-in: `--enable-mutation` turns on the V4 workflow pass, and `--mutation-dry-run` plans the cycles without sending any state-changing request.
 
 ## Finding states
 
 | State | Meaning |
 | --- | --- |
-| `CONFIRMED` | Session A accessed its object, Session B could reproducibly access it, and high-confidence ownership evidence ties the object to A. For function tests: a session outside the role boundary reproducibly invoked the function and received the privileged baseline response (BFLA), or reproducibly received data whose ownership evidence names another session (ROLE_BOUNDARY). For tenant tests: a session in another tenant reproducibly received data whose tenant fields name a foreign tenant (TENANT_ISOLATION). |
+| `CONFIRMED` | Session A accessed its object, Session B could reproducibly access it, and high-confidence ownership evidence ties the object to A. For function tests: a session outside the role boundary reproducibly invoked the function and received the privileged baseline response (BFLA), or reproducibly received data whose ownership evidence names another session (ROLE_BOUNDARY). For tenant tests: a session in another tenant reproducibly received data whose tenant fields name a foreign tenant (TENANT_ISOLATION). For workflow tests: a session other than the owner reproducibly applied a state transition to the owner's self-created resource and the owner's verification read confirms the state changed (WORKFLOW_MUTATION). |
 | `LIKELY` | Cross-session access and ownership evidence exist, but not every replay succeeded. |
 | `UNPROVEN` | Cross-session access exists but the engine cannot reliably establish object ownership. |
 | `FALSE_POSITIVE` | The experiment did not establish accessible unauthorized data; such results are not emitted as scan findings. |
@@ -187,17 +206,17 @@ ruff check src tests
 mypy src
 ```
 
-The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function. The V3 tenant tests confirm cross-tenant leaks on the order and tenant-user routes in both directions, emit nothing for the tenant-enforced routes, and never flag same-tenant sessions or sessions without tenant metadata.
+The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function. The V3 tenant tests confirm cross-tenant leaks on the order and tenant-user routes in both directions, emit nothing for the tenant-enforced routes, and never flag same-tenant sessions or sessions without tenant metadata. The V4 workflow tests confirm `PATCH` and `DELETE` transitions on the vulnerable note route for every ordered session pair, emit nothing for the ownership-enforced note route, prove the dry run plans without sending state-changing requests, prove the pass stays off by default, and prove every created note is cleaned up with no leftovers.
 
 ## Limitations
 
-APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. Tenant boundaries come only from researcher-supplied `tenant_id` metadata, and a tenant finding requires tenant fields in the response naming a foreign tenant — a resource whose representation carries no tenant fields can show cross-tenant access but never confirms as a tenant leak. It does not send destructive or state-changing requests. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
+APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. Tenant boundaries come only from researcher-supplied `tenant_id` metadata, and a tenant finding requires tenant fields in the response naming a foreign tenant — a resource whose representation carries no tenant fields can show cross-tenant access but never confirms as a tenant leak. Workflow mutation is opt-in (`--enable-mutation`) and only ever touches resources the scan created itself: a plan needs a `DELETE` cleanup endpoint, a create step whose ownership the owner session verifies, and a transition field whose replacement value can be derived safely — a cycle that cannot be verified or cleaned up is abandoned, never forced. It does not send destructive or state-changing requests against resources it did not create. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
 
 ## Roadmap
 
 - V2: BFLA and role-boundary tests — **done** (2.0.0)
 - V3: tenant isolation rules — **done** (3.0.0)
-- V4: safe workflow/state mutation
+- V4: safe workflow/state mutation — **done** (4.0.0)
 - V5: authorization invariants
 - V6: cross-finding attack-chain composition
 - V7: additional API protocols

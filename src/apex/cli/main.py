@@ -20,6 +20,7 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         rate_limit=args.rate_limit, max_requests=args.max_requests, timeout=args.timeout,
         concurrency=args.concurrency, repeats=args.repeats, output_dir=args.output_dir,
         database_path=args.database, log_level=args.log_level,
+        mutation_enabled=args.enable_mutation, mutation_dry_run=args.mutation_dry_run,
     )
 
 
@@ -35,6 +36,17 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--concurrency", type=int, default=1, help="reserved for future parallel scheduler")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--log-level", choices=("quiet", "normal", "verbose", "debug"), default="normal")
+    parser.add_argument(
+        "--enable-mutation", action="store_true",
+        help="opt in to V4 safe workflow/state-mutation tests: state-changing requests "
+        "are sent only against resources the scan itself creates, and every created "
+        "resource is cleaned up afterwards",
+    )
+    parser.add_argument(
+        "--mutation-dry-run", action="store_true",
+        help="with --enable-mutation, plan the workflow cycles and report them "
+        "without sending any state-changing request",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -105,6 +117,9 @@ def main(argv: list[str] | None = None) -> int:
             "endpoints": len(result.endpoints), "candidates": result.candidates,
             "function_candidates": result.function_candidates,
             "tenant_candidates": result.tenant_candidates,
+            "workflow_candidates": result.workflow_candidates,
+            "workflow_plans": [plan.model_dump(mode="json") for plan in result.workflow_plans],
+            "leftover_resources": [res.model_dump(mode="json") for res in result.leftover_resources],
             "resources": [resource.model_dump(mode="json") for resource in result.resources],
             "requests_made": result.requests_made, "warnings": result.warnings,
             "findings": [finding.model_dump(mode="json") for finding in result.findings],
@@ -112,11 +127,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.format == "json":
             _emit(summary, "json")
         else:
-            print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates; {result.tenant_candidates} cross-tenant experiments")
+            print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates; {result.tenant_candidates} cross-tenant experiments; {result.workflow_candidates} workflow plans")
+            if result.workflow_plans:
+                for plan in result.workflow_plans:
+                    print(f"    plan: {plan.describe()}")
             print(f"[+] Performed {result.requests_made} authorized requests")
             for result_finding in result.findings:
                 print(result_finding.summary_line())
                 print(f"    evidence: {result_finding.evidence_dir}")
+            if result.leftover_resources:
+                for leftover in result.leftover_resources:
+                    print(f"[!] LEFTOVER: {leftover.kind}={leftover.value} created by "
+                          f"{leftover.owner_session} could not be verified deleted — remove it manually")
+            for warning in result.warnings:
+                print(f"[!] {warning}")
             if not result.findings:
                 print("[+] No cross-session authorization findings were produced.")
         return 1 if any(finding.state.value == "CONFIRMED" for finding in result.findings) else 0

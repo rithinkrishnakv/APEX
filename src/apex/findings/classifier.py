@@ -145,6 +145,53 @@ def classify_role_boundary(
     )
 
 
+def classify_workflow_mutation(
+    *,
+    create_status: int,
+    test_statuses: list[int],
+    state_changed: bool,
+    transition: str,
+) -> tuple[FindingState, str]:
+    """Classify a state-transition experiment on a self-created resource.
+
+    A confirmation requires all three of: the owner session created the
+    resource, a session other than the owner reproducibly invoked the
+    transition, and the owner's verification read afterwards shows the
+    state actually changed. A 2xx from the actor that leaves the
+    resource unchanged is UNPROVEN — the server may have accepted the
+    request without applying it, and a status code alone proves nothing
+    about state. A denied actor is not a finding.
+    """
+    if create_status < 200 or create_status >= 300:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "owner session could not create the resource; the workflow cannot be tested",
+        )
+    successes = sum(200 <= status < 300 for status in test_statuses)
+    if successes == 0:
+        return (
+            FindingState.FALSE_POSITIVE,
+            f"actor session was denied the {transition} transition on every replay",
+        )
+    if not state_changed:
+        return (
+            FindingState.UNPROVEN,
+            f"actor session received success for {transition}, but the owner's "
+            "verification read shows the resource state did not change",
+        )
+    if successes == len(test_statuses):
+        return (
+            FindingState.CONFIRMED,
+            f"session other than the owner reproducibly applied {transition} to the "
+            "owner's resource and the owner's verification read confirms the change",
+        )
+    return (
+        FindingState.LIKELY,
+        f"session other than the owner applied {transition} to the owner's resource "
+        "and the change is confirmed, but not on every replay",
+    )
+
+
 def classify_tenant_isolation(
     *,
     owner_status: int,

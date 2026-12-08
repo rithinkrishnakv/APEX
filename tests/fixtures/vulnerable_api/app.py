@@ -20,6 +20,41 @@ USERS = {
 
 TOKENS = {"token-a": "alice", "token-b": "bob", "token-admin": "carol"}
 
+# Notes are the V4 workflow fixture: resources the scan itself creates,
+# mutates across sessions, and cleans up. Each note is owned by the
+# session that created it; the vulnerable routes never check ownership
+# on transitions, the /secure routes always do.
+NOTES: dict[str, dict] = {}
+_NOTE_SEQ = [0]
+
+
+def _next_note_id() -> str:
+    _NOTE_SEQ[0] += 1
+    return str(_NOTE_SEQ[0])
+
+
+def _create_note(user_id: str, body: dict | None) -> tuple[dict, int]:
+    title = (body or {}).get("title", "untitled")
+    note_id = _next_note_id()
+    user = USERS[user_id]
+    note = {
+        "id": note_id, "user_id": user_id, "tenant_id": user["tenant_id"],
+        "title": title, "status": "open",
+    }
+    NOTES[note_id] = note
+    return note, 201
+
+
+def _get_note(note_id: str) -> dict | None:
+    return NOTES.get(note_id)
+
+
+def _apply_note_patch(note: dict, body: dict | None) -> dict:
+    for field in ("title", "status"):
+        if body and field in body:
+            note[field] = body[field]
+    return note
+
 
 def _user() -> str | None:
     token = request.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -122,6 +157,96 @@ def create_app() -> Flask:
             return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
         members = [u for u in USERS.values() if u["tenant_id"] == tenant_id]
         return jsonify({"tenant_id": tenant_id, "users": members, **_dynamic()})
+
+    @app.post("/api/notes")
+    def create_note():
+        """V4 create: the note is owned by the creating session."""
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note, status = _create_note(user, request.get_json(silent=True))
+        return jsonify({**note, **_dynamic()}), status
+
+    @app.get("/api/notes/<note_id>")
+    def get_note(note_id: str):
+        """Owner-checked read: only the creating session may read a note."""
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note = _get_note(note_id)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        if note["user_id"] != user:
+            return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
+        return jsonify({**note, **_dynamic()})
+
+    @app.patch("/api/notes/<note_id>")
+    def patch_note(note_id: str):
+        """Vulnerable transition: any authenticated session may change a
+        note's title/status, regardless of who created it."""
+        if not _user():
+            return jsonify({"error": "unauthorized"}), 401
+        note = _get_note(note_id)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        return jsonify({**_apply_note_patch(note, request.get_json(silent=True)), **_dynamic()})
+
+    @app.delete("/api/notes/<note_id>")
+    def delete_note(note_id: str):
+        """Vulnerable transition: any authenticated session may delete a note."""
+        if not _user():
+            return jsonify({"error": "unauthorized"}), 401
+        note = NOTES.pop(note_id, None)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        return jsonify({"deleted": note_id, **_dynamic()})
+
+    @app.post("/api/secure/notes")
+    def create_secure_note():
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note, status = _create_note(user, request.get_json(silent=True))
+        return jsonify({**note, **_dynamic()}), status
+
+    @app.get("/api/secure/notes/<note_id>")
+    def get_secure_note(note_id: str):
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note = _get_note(note_id)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        if note["user_id"] != user:
+            return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
+        return jsonify({**note, **_dynamic()})
+
+    @app.patch("/api/secure/notes/<note_id>")
+    def patch_secure_note(note_id: str):
+        """Enforced transition: only the creating session may change a note."""
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note = _get_note(note_id)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        if note["user_id"] != user:
+            return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
+        return jsonify({**_apply_note_patch(note, request.get_json(silent=True)), **_dynamic()})
+
+    @app.delete("/api/secure/notes/<note_id>")
+    def delete_secure_note(note_id: str):
+        """Enforced transition: only the creating session may delete a note."""
+        user = _user()
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        note = _get_note(note_id)
+        if not note:
+            return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
+        if note["user_id"] != user:
+            return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
+        NOTES.pop(note_id, None)
+        return jsonify({"deleted": note_id, **_dynamic()})
 
     return app
 

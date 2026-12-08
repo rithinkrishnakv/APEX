@@ -1,5 +1,15 @@
 # Changelog
 
+## [4.0.0] — 2026-12-08
+
+V4: safe workflow/state mutation.
+
+- Workflow planning from the spec (dry-run first): collection POST paired with single-resource GET and PATCH/PUT/DELETE transitions on the same resource path; `--mutation-dry-run` reports plans with no state-changing requests
+- Opt-in mutation testing (`--enable-mutation`, off by default): create → verify → transition → cleanup cycles only on resources the scan itself created, with owner-verified ownership before any transition and verified deletion afterwards; leftovers reported, never silently dropped
+- Safe payload construction: create bodies use only required fields with synthetic values and never carry identity/ownership fields; each transition changes one scalar field with a value derived from its schema and observed state
+- Deterministic `WORKFLOW_MUTATION` classification — confirmation requires reproducible actor success plus the owner's verification read confirming the state changed; a 2xx with no state change is UNPROVEN
+- Fixture API, examples, and sessions extended with a notes resource (vulnerable + ownership-enforced variants) for the workflow pass
+
 ## [3.0.0] — 2026-12-07
 
 V3: tenant isolation rules.

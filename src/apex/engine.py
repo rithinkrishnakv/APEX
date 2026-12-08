@@ -12,20 +12,32 @@ from apex.diff.compare import compare_responses
 from apex.discovery.functions import discover_functions
 from apex.discovery.resources import extract_resources, known_resources
 from apex.discovery.surface import discover_surface
+from apex.discovery.workflows import plan_workflows
 from apex.evidence.store import EvidenceStore
 from apex.http.client import BudgetExceeded, HttpClient
-from apex.models.core import Endpoint, FunctionCandidate, PreparedRequest, ResourceRef, SessionSpec
-from apex.models.findings import Finding, FindingType, TenantEvidenceModel
-from apex.mutation.engine import auth_context_mutation, fill_path
+from apex.models.core import (
+    CreatedResource,
+    Endpoint,
+    FunctionCandidate,
+    MutationRecord,
+    PreparedRequest,
+    ResourceRef,
+    SessionSpec,
+    WorkflowPlan,
+)
+from apex.models.findings import Finding, FindingType, TenantEvidenceModel, WorkflowEvidenceModel
+from apex.mutation.engine import auth_context_mutation, fill_path, transition_value
+from apex.mutation.registry import CreatedResourceRegistry
 from apex.openapi.parser import parse_openapi
 from apex.properties.ownership import analyze_ownership
 from apex.properties.roles import RoleExpectation, build_role_matrix, find_role_values
 from apex.properties.tenants import analyze_tenant_evidence, tenant_of
-from apex.safety.governor import is_allowed
+from apex.safety.governor import is_allowed, is_cleanup_allowed, is_mutation_endpoint_allowed
 from apex.storage.database import ScanDatabase
 from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
 from apex.verification.tenant import verify_tenant_isolation
+from apex.verification.workflow import verify_workflow_mutation
 
 
 @dataclass
@@ -34,9 +46,12 @@ class ScanResult:
     candidates: int = 0
     function_candidates: int = 0
     tenant_candidates: int = 0
+    workflow_candidates: int = 0
+    workflow_plans: list[WorkflowPlan] = field(default_factory=list)
     resources: list[ResourceRef] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     requests_made: int = 0
+    leftover_resources: list[CreatedResource] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -82,7 +97,10 @@ def _resources_for_endpoint(resources: list[ResourceRef], endpoint: Endpoint) ->
 
 
 def _request_for(
-    session: SessionSpec, endpoint: Endpoint, resource: ResourceRef | None = None
+    session: SessionSpec,
+    endpoint: Endpoint,
+    resource: ResourceRef | None = None,
+    json_body: Any | None = None,
 ) -> PreparedRequest:
     path_values = (
         {parameter.name: resource.value for parameter in endpoint.path_parameters()}
@@ -100,6 +118,7 @@ def _request_for(
         method=endpoint.method,
         url=session.base_url.rstrip("/") + path,
         headers=headers,
+        json_body=json_body,
     )
 
 
@@ -205,6 +224,9 @@ class ApexEngine:
             )
             finding_number = self._function_tests(
                 endpoints, sessions, resources, client, store, result, finding_number
+            )
+            finding_number = self._workflow_tests(
+                endpoints, sessions, client, store, result, finding_number
             )
         finally:
             result.requests_made = client.requests_made
@@ -495,3 +517,367 @@ class ApexEngine:
                     finding.evidence_dir = str(evidence_dir)
                     result.findings.append(finding)
         return finding_number
+
+    def _workflow_tests(
+        self,
+        endpoints: list[Endpoint],
+        sessions: list[SessionSpec],
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> int:
+        """Run V4 safe workflow/state-mutation experiments.
+
+        Plans are built from the specification first (dry-run planning):
+        with ``mutation_dry_run`` the plans are reported and no
+        state-changing request is sent at all. Otherwise, for every plan
+        and every ordered session pair, the owner creates a resource, the
+        other session attempts each planned state transition on it, the
+        owner verifies the effect, and the owner deletes the resource.
+        Mutations touch only resources this scan created, and a cycle
+        whose create step cannot be verified as owned — or whose created
+        id cannot be tracked — is abandoned before any transition, so no
+        untracked resource is ever mutated or left behind.
+        """
+        if not self.config.mutation_enabled:
+            return finding_number
+        plans = plan_workflows(endpoints, self.config)
+        result.workflow_candidates = len(plans)
+        result.workflow_plans = plans
+        if self.config.mutation_dry_run:
+            result.warnings.append(
+                f"mutation dry-run: {len(plans)} workflow plan(s) built, "
+                "no state-changing requests sent"
+            )
+            return finding_number
+        lookup = {(ep.method.upper(), ep.path): ep for ep in endpoints}
+        registry = CreatedResourceRegistry()
+        for plan in plans:
+            for owner in sessions:
+                for actor in sessions:
+                    if actor.name == owner.name:
+                        continue
+                    finding_number, aborted = self._workflow_cycle(
+                        plan, owner, actor, lookup, registry, client, store, result, finding_number
+                    )
+                    if aborted:
+                        return finding_number
+        return finding_number
+
+    def _workflow_cycle(
+        self,
+        plan: WorkflowPlan,
+        owner: SessionSpec,
+        actor: SessionSpec,
+        lookup: dict[tuple[str, str], Endpoint],
+        registry: CreatedResourceRegistry,
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> tuple[int, bool]:
+        """One create → verify → transition → cleanup cycle.
+
+        Returns ``(finding_number, aborted)``; ``aborted`` is True only
+        when the request budget ran out mid-cycle, in which case the
+        cycle's pending findings are discarded unrecorded and the caller
+        stops the pass. Cleanup is best-effort even on abort, and any
+        resource that cannot be verified deleted is reported as leftover
+        so the researcher can remove it by hand.
+        """
+        created: CreatedResource | None = None
+        pending: list[tuple[Finding, Any, Any, Any, Any, list[MutationRecord], dict[str, Any]]] = []
+        cleanup_status = "not_attempted"
+        try:
+            create_ep = lookup.get(("POST", plan.create_endpoint))
+            read_ep = lookup.get(("GET", plan.read_endpoint))
+            cleanup_ep = lookup.get(("DELETE", plan.cleanup_endpoint))
+            if create_ep is None or read_ep is None or cleanup_ep is None:
+                result.warnings.append(
+                    f"workflow plan for '{plan.resource_kind}' skipped: spec endpoints changed after planning"
+                )
+                return finding_number, False
+            if not is_mutation_endpoint_allowed(create_ep, self.config):
+                return finding_number, False
+
+            # --- create (owner) ---
+            create_request = _request_for(owner, create_ep, None, json_body=plan.create_payload)
+            create_response = client.request(
+                create_request.method, create_request.url, create_request.headers,
+                json_body=create_request.json_body,
+            )
+            create_status = create_response.status
+            if create_status < 200 or create_status >= 300:
+                if create_response.error:
+                    result.warnings.append(
+                        f"workflow create for '{plan.resource_kind}' failed without a response; "
+                        "a resource may have been created without a trackable id"
+                    )
+                return finding_number, False
+            resource_id: str | None = None
+            if isinstance(create_response.json_body, dict):
+                raw_id = create_response.json_body.get(plan.id_field)
+                if raw_id is not None and not isinstance(raw_id, (dict, list)):
+                    resource_id = str(raw_id)
+            if resource_id is None:
+                result.warnings.append(
+                    f"workflow create for '{plan.resource_kind}' succeeded but the response "
+                    f"carries no '{plan.id_field}'; skipping transitions so no untracked "
+                    "resource is mutated"
+                )
+                return finding_number, False
+            created = CreatedResource(
+                kind=plan.resource_kind, value=resource_id,
+                owner_session=owner.name, cleanup_endpoint=plan.cleanup_endpoint,
+            )
+            registry.register(created)
+            resource_ref = ResourceRef(
+                kind=plan.resource_kind, value=resource_id, owner_session=owner.name
+            )
+
+            # --- verify (owner): the resource must be the owner's ---
+            verify_request = _request_for(owner, read_ep, resource_ref)
+            verify_response = client.request(
+                verify_request.method, verify_request.url, verify_request.headers
+            )
+            if not 200 <= verify_response.status < 300:
+                result.warnings.append(
+                    f"workflow verify for '{plan.resource_kind}={resource_id}' failed "
+                    f"(HTTP {verify_response.status}); abandoning the cycle before any transition"
+                )
+            else:
+                ownership = analyze_ownership(
+                    verify_response.json_body, self.config.identity_fields, [owner]
+                )
+                if ownership.matches_session != owner.name:
+                    result.warnings.append(
+                        f"workflow verify for '{plan.resource_kind}={resource_id}' could not "
+                        "establish the owner; abandoning the cycle before any transition"
+                    )
+                else:
+                    finding_number, resource_gone = self._workflow_transitions(
+                        plan, owner, actor, lookup, registry, created, resource_ref,
+                        create_status, client, result, finding_number, pending,
+                    )
+                    if resource_gone:
+                        # The actor's DELETE removed the resource; the
+                        # post-transition read already verified it gone.
+                        cleanup_status = "already_gone"
+                        registry.remove(created)
+                        created = None
+            # --- cleanup (owner) ---
+            if created is not None:
+                cleanup_status = self._workflow_cleanup(
+                    plan, owner, created, resource_ref, lookup, registry, client, result
+                )
+            # --- finalize pending findings with the cleanup outcome ---
+            for finding, orig_req, test_req, orig_resp, test_resp, mutations, extra in pending:
+                finding.workflow.cleanup_status = cleanup_status
+                extra["cleanup_status"] = cleanup_status
+                finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+                evidence_dir = store.write(
+                    finding, orig_req, test_req, orig_resp, test_resp, mutations, extra
+                )
+                finding.evidence_dir = str(evidence_dir)
+                result.findings.append(finding)
+            return finding_number, False
+        except BudgetExceeded as exc:
+            result.warnings.append(str(exc))
+            if created is not None and registry.contains(created):
+                self._workflow_cleanup(
+                    plan, owner, created,
+                    ResourceRef(kind=plan.resource_kind, value=created.value, owner_session=owner.name),
+                    lookup, registry, client, result,
+                )
+            return finding_number, True
+
+    def _workflow_transitions(
+        self,
+        plan: WorkflowPlan,
+        owner: SessionSpec,
+        actor: SessionSpec,
+        lookup: dict[tuple[str, str], Endpoint],
+        registry: CreatedResourceRegistry,
+        created: CreatedResource,
+        resource_ref: ResourceRef,
+        create_status: int,
+        client: HttpClient,
+        result: ScanResult,
+        finding_number: int,
+        pending: list[tuple[Finding, Any, Any, Any, Any, list[MutationRecord], dict[str, Any]]],
+    ) -> tuple[int, bool]:
+        """Attempt each planned transition on the owner's created resource.
+
+        Each transition is judged on the owner's verification read
+        afterwards, never on the actor's response alone. Findings are
+        pended — not written — until cleanup completes, so their
+        evidence carries the final cleanup outcome. Returns
+        ``(finding_number, resource_gone)``; ``resource_gone`` is True
+        when an actor DELETE removed the resource, so the cycle skips
+        its cleanup step.
+        """
+        read_ep = lookup[("GET", plan.read_endpoint)]
+        for transition in plan.transitions:
+            trans_ep = lookup.get((transition.method.upper(), transition.endpoint))
+            if trans_ep is None:
+                continue
+            # The owner's pre-transition read is both the evidence
+            # baseline and the source of the field's current value.
+            pre_request = _request_for(owner, read_ep, resource_ref)
+            pre_response = client.request(pre_request.method, pre_request.url, pre_request.headers)
+            if not 200 <= pre_response.status < 300:
+                result.warnings.append(
+                    f"workflow pre-transition read for '{plan.resource_kind}={resource_ref.value}' "
+                    f"failed (HTTP {pre_response.status}); stopping transitions for this cycle"
+                )
+                return finding_number, False
+            pre_body = pre_response.json_body if isinstance(pre_response.json_body, dict) else {}
+            if transition.method.upper() == "DELETE":
+                # An actor DELETE is gated exactly like a cleanup DELETE:
+                # the target must be a resource this scan created.
+                if not is_cleanup_allowed(trans_ep, self.config, registry, created):
+                    continue
+                body: Any = None
+                new_value: Any = "deleted"
+                pre_value: Any = "exists"
+                label = "DELETE"
+            else:
+                if not is_mutation_endpoint_allowed(trans_ep, self.config):
+                    continue
+                if transition.field is None:
+                    continue
+                pre_value = pre_body.get(transition.field)
+                new_value = transition_value(transition.field_schema, pre_value)
+                if new_value is None:
+                    result.warnings.append(
+                        f"workflow transition {transition.method} {transition.endpoint} skipped: "
+                        "no safe replacement value for its field"
+                    )
+                    continue
+                body = {transition.field: new_value}
+                label = f"{transition.method} {transition.field}"
+            actor_request = _request_for(actor, trans_ep, resource_ref, json_body=body)
+            responses = []
+            for _ in range(self.config.repeats):
+                responses.append(
+                    client.request(
+                        actor_request.method, actor_request.url, actor_request.headers,
+                        json_body=actor_request.json_body,
+                    )
+                )
+            first = responses[0]
+            statuses = [response.status for response in responses]
+            # A 404 on a DELETE repeat means the resource is already gone:
+            # the deletion held, it did not fail. Only repeats are mapped —
+            # a 404 on the first attempt cannot be attributed to the actor.
+            effective = statuses
+            if transition.method.upper() == "DELETE" and len(statuses) > 1:
+                effective = [statuses[0]] + [200 if s == 404 else s for s in statuses[1:]]
+            post_request = _request_for(owner, read_ep, resource_ref)
+            post_response = client.request(post_request.method, post_request.url, post_request.headers)
+            if transition.method.upper() == "DELETE":
+                state_changed = post_response.status == 404
+                post_value: Any = None if state_changed else pre_value
+            else:
+                post_body = post_response.json_body if isinstance(post_response.json_body, dict) else {}
+                post_value = post_body.get(transition.field) if 200 <= post_response.status < 300 else None
+                state_changed = post_value != pre_value
+            state, reason = verify_workflow_mutation(
+                create_status, effective, state_changed, label
+            )
+            if state.value == "FALSE_POSITIVE":
+                if transition.method.upper() == "DELETE" and state_changed:
+                    # The resource is gone but the actor's first attempt
+                    # 404'd, so the deletion cannot be attributed to the
+                    # actor: no finding, but no cleanup is needed either.
+                    return finding_number, True
+                continue
+            finding_number += 1
+            finding = Finding(
+                finding_id=f"FINDING-{finding_number:04d}", type=FindingType.WORKFLOW_MUTATION,
+                state=state, endpoint=transition.endpoint, method=transition.method,
+                resource_kind=plan.resource_kind, resource_value=resource_ref.value,
+                owner_session=owner.name, test_session=actor.name,
+                expected="Only the owning session may change the resource's state",
+                observed=f"Session {actor.name} received HTTP {first.status}",
+                reproduction_success=sum(200 <= s < 300 for s in effective),
+                reproduction_total=len(effective),
+                workflow=WorkflowEvidenceModel(
+                    resource_kind=plan.resource_kind, resource_id=resource_ref.value,
+                    transition=label, state_changed=state_changed,
+                    cleanup_status="pending",
+                    notes=[f"planned workflow: {plan.describe()}"],
+                ),
+                reason=reason,
+            )
+            mutations = [
+                auth_context_mutation(owner, actor),
+                MutationRecord(
+                    kind="state-transition", location="json" if transition.field else "resource",
+                    field=transition.field or "(resource)",
+                    before=None if pre_value is None else str(pre_value),
+                    after=None if new_value is None else str(new_value),
+                    note=f"actor attempted {label} on the owner's resource",
+                ),
+            ]
+            extra = {
+                "workflow_plan": plan.describe(),
+                "plan_notes": plan.notes,
+                "transition_field": transition.field,
+                "state_before": pre_value,
+                "state_after": post_value,
+            }
+            pending.append((finding, pre_request, actor_request, pre_response, first, mutations, extra))
+            if transition.method.upper() == "DELETE" and state_changed:
+                # The resource is gone; no further transition can run on it.
+                return finding_number, True
+        return finding_number, False
+
+    def _workflow_cleanup(
+        self,
+        plan: WorkflowPlan,
+        owner: SessionSpec,
+        created: CreatedResource,
+        resource_ref: ResourceRef,
+        lookup: dict[tuple[str, str], Endpoint],
+        registry: CreatedResourceRegistry,
+        client: HttpClient,
+        result: ScanResult,
+    ) -> str:
+        """Delete the owner's created resource and verify it is gone.
+
+        Returns the cleanup status for the finding evidence. A failed
+        cleanup is recorded as a leftover so the researcher can remove
+        the resource by hand — it is never silently dropped.
+        """
+        cleanup_ep = lookup.get(("DELETE", plan.cleanup_endpoint))
+        if cleanup_ep is None or not is_cleanup_allowed(cleanup_ep, self.config, registry, created):
+            result.warnings.append(
+                f"workflow cleanup refused for '{plan.resource_kind}={created.value}'; "
+                "resource may remain on the target"
+            )
+            result.leftover_resources.append(created)
+            return "failed"
+        cleanup_request = _request_for(owner, cleanup_ep, resource_ref)
+        try:
+            client.request(cleanup_request.method, cleanup_request.url, cleanup_request.headers)
+        except BudgetExceeded as exc:
+            result.warnings.append(str(exc))
+            result.leftover_resources.append(created)
+            return "failed"
+        read_ep = lookup.get(("GET", plan.read_endpoint))
+        if read_ep is not None:
+            verify_request = _request_for(owner, read_ep, resource_ref)
+            verify_response = client.request(
+                verify_request.method, verify_request.url, verify_request.headers
+            )
+            if verify_response.status == 404:
+                registry.remove(created)
+                return "deleted"
+        result.warnings.append(
+            f"workflow cleanup for '{plan.resource_kind}={created.value}' could not be "
+            "verified (resource still readable); it may remain on the target"
+        )
+        result.leftover_resources.append(created)
+        return "failed"

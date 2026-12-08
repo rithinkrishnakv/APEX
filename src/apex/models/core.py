@@ -122,6 +122,65 @@ class ResourceRef(BaseModel):
         return (self.kind, self.value)
 
 
+class WorkflowTransition(BaseModel):
+    """One state-changing step of a workflow plan, testable against a created resource.
+
+    ``field`` names the single body field the transition changes (PATCH/PUT);
+    DELETE transitions carry no field. The replacement value is chosen at
+    execution time from the resource's observed state, never from a guess.
+    """
+
+    method: str
+    endpoint: str
+    field: str | None = None
+    field_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowPlan(BaseModel):
+    """A create → verify → transition → cleanup cycle planned from the spec.
+
+    The plan is computed before any request is sent (dry-run planning):
+    it names the collection create endpoint, the single-resource read
+    endpoint used to verify ownership and state, the transitions to test,
+    and the DELETE endpoint used to clean the resource up afterwards.
+    A plan is only built when a cleanup endpoint exists — a workflow
+    APEX cannot clean up is never executed.
+    """
+
+    resource_kind: str
+    create_endpoint: str
+    create_method: str = "POST"
+    create_payload: dict[str, Any] = Field(default_factory=dict)
+    read_endpoint: str
+    transitions: list[WorkflowTransition] = Field(default_factory=list)
+    cleanup_endpoint: str
+    id_field: str = "id"
+    notes: list[str] = Field(default_factory=list)
+
+    def describe(self) -> str:
+        steps = " -> ".join(
+            [f"{self.create_method} {self.create_endpoint}", f"GET {self.read_endpoint}"]
+            + [
+                f"{t.method} {t.endpoint}" + (f" ({t.field})" if t.field else "")
+                for t in self.transitions
+            ]
+            + [f"DELETE {self.cleanup_endpoint} (cleanup)"]
+        )
+        return f"[{self.resource_kind}] {steps}"
+
+
+class CreatedResource(BaseModel):
+    """A resource this scan created, tracked so cleanup stays own-resources-only."""
+
+    kind: str
+    value: str
+    owner_session: str
+    cleanup_endpoint: str
+
+    def key(self) -> tuple[str, str]:
+        return (self.kind, self.value)
+
+
 class NormalizedResponse(BaseModel):
     request_url: str
     status: int

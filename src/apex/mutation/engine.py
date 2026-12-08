@@ -80,6 +80,33 @@ def mutate_json_value(
     ]
 
 
+def transition_value(field_schema: dict[str, Any], current_value: Any) -> Any | None:
+    """Choose a replacement value that observably changes a field's state.
+
+    The value is derived from the field's own schema and its observed
+    current value, so the transition is a real state change the owner's
+    verification read can confirm: an enum moves to a different member,
+    a string becomes a synthetic marker, a number increments, a boolean
+    flips. Returns None when no safe replacement can be derived.
+    """
+    enum_values = field_schema.get("enum")
+    if isinstance(enum_values, list) and enum_values:
+        for value in enum_values:
+            if value != current_value:
+                return value
+        return enum_values[0]
+    field_type = str(field_schema.get("type", "")).lower()
+    if field_type == "string":
+        return "apex-mutated"
+    if field_type in {"integer", "number"}:
+        if isinstance(current_value, (int, float)) and not isinstance(current_value, bool):
+            return current_value + 1
+        return 1
+    if field_type == "boolean":
+        return not current_value if isinstance(current_value, bool) else True
+    return None
+
+
 def match_single_resource_endpoints(
     endpoints: list[Endpoint], kind: str
 ) -> list[tuple[Endpoint, str]]:

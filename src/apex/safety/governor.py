@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 from apex.config.settings import ScanConfig
-from apex.models.core import Endpoint, ImpactClass
+from apex.models.core import CreatedResource, Endpoint, ImpactClass
 from apex.mutation.engine import fill_path
+from apex.mutation.registry import CreatedResourceRegistry
 
 
 def endpoint_impact(endpoint: Endpoint) -> ImpactClass:
@@ -21,6 +22,35 @@ def endpoint_impact(endpoint: Endpoint) -> ImpactClass:
 
 def is_allowed(endpoint: Endpoint, config: ScanConfig) -> bool:
     return endpoint_impact(endpoint).value in config.allowed_impact
+
+
+def is_mutation_endpoint_allowed(endpoint: Endpoint, config: ScanConfig) -> bool:
+    """Gate for V4 create/transition requests (POST, PUT, PATCH).
+
+    A state-changing request is only ever sent when the researcher
+    explicitly enabled mutation testing. This is deliberately separate
+    from ``allowed_impact``: the default read-only policy stays intact,
+    and ``--enable-mutation`` is the single explicit opt-in.
+    """
+    return config.mutation_enabled and endpoint_impact(endpoint) == ImpactClass.STATE_CHANGING
+
+
+def is_cleanup_allowed(
+    endpoint: Endpoint,
+    config: ScanConfig,
+    registry: CreatedResourceRegistry,
+    resource: CreatedResource,
+) -> bool:
+    """Gate for V4 cleanup requests (DELETE).
+
+    A DELETE is only sent for a resource this scan created itself and
+    registered — never for a researcher-supplied known resource, and
+    never for a resource another session created outside this scan.
+    The registry is the only authority for "ours to delete".
+    """
+    if not config.mutation_enabled or endpoint_impact(endpoint) != ImpactClass.DESTRUCTIVE:
+        return False
+    return registry.contains(resource)
 
 
 def build_safe_url(base_url: str, template: str, values: dict[str, str]) -> str:

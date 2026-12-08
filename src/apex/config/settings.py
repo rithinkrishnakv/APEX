@@ -100,6 +100,12 @@ class ScanConfig(BaseModel):
     role_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_ROLE_FIELDS))
     tenant_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_TENANT_FIELDS))
     ignored_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_IGNORED_FIELDS))
+    # V4 safe workflow/state mutation. Disabled by default: state-changing
+    # requests are only sent when the researcher explicitly opts in, and
+    # only against resources the scan itself created (see safety.governor).
+    mutation_enabled: bool = False
+    mutation_dry_run: bool = False
+    mutation_max_cycles: int = 10
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [
             "email",

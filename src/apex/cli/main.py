@@ -21,6 +21,7 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         concurrency=args.concurrency, repeats=args.repeats, output_dir=args.output_dir,
         database_path=args.database, log_level=args.log_level,
         mutation_enabled=args.enable_mutation, mutation_dry_run=args.mutation_dry_run,
+        invariants_enabled=not args.no_invariants, invariant_rules_file=args.invariants_file,
     )
 
 
@@ -46,6 +47,15 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
         "--mutation-dry-run", action="store_true",
         help="with --enable-mutation, plan the workflow cycles and report them "
         "without sending any state-changing request",
+    )
+    parser.add_argument(
+        "--no-invariants", action="store_true",
+        help="skip the V5 authorization-invariant evaluation over the scan's findings",
+    )
+    parser.add_argument(
+        "--invariants-file", default=None,
+        help="JSON file of declarative invariant rules (name, description, "
+        "finding_types, minimum_state) evaluated instead of the built-in rules",
     )
 
 
@@ -123,6 +133,11 @@ def main(argv: list[str] | None = None) -> int:
             "resources": [resource.model_dump(mode="json") for resource in result.resources],
             "requests_made": result.requests_made, "warnings": result.warnings,
             "findings": [finding.model_dump(mode="json") for finding in result.findings],
+            "invariant_report": (
+                result.invariant_report.model_dump(mode="json")
+                if result.invariant_report is not None
+                else None
+            ),
         }
         if args.format == "json":
             _emit(summary, "json")
@@ -135,6 +150,15 @@ def main(argv: list[str] | None = None) -> int:
             for result_finding in result.findings:
                 print(result_finding.summary_line())
                 print(f"    evidence: {result_finding.evidence_dir}")
+            if result.invariant_report is not None:
+                print("[+] Authorization invariants:")
+                for line in result.invariant_report.summary_lines():
+                    print(f"    {line}")
+                for evaluation in result.invariant_report.violated:
+                    for violation in evaluation.violations:
+                        print(f"    {violation.finding_id}: {violation.summary}")
+                        if violation.sensitivity_note:
+                            print(f"    note: {violation.sensitivity_note}")
             if result.leftover_resources:
                 for leftover in result.leftover_resources:
                     print(f"[!] LEFTOVER: {leftover.kind}={leftover.value} created by "

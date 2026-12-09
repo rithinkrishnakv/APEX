@@ -15,6 +15,8 @@ from apex.discovery.surface import discover_surface
 from apex.discovery.workflows import plan_workflows
 from apex.evidence.store import EvidenceStore
 from apex.http.client import BudgetExceeded, HttpClient
+from apex.invariants.engine import InvariantReport, evaluate_invariants
+from apex.invariants.rules import DEFAULT_INVARIANT_RULES, load_invariant_rules
 from apex.models.core import (
     CreatedResource,
     Endpoint,
@@ -53,6 +55,7 @@ class ScanResult:
     requests_made: int = 0
     leftover_resources: list[CreatedResource] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    invariant_report: InvariantReport | None = None
 
 
 def load_openapi_file(path: str | Path) -> dict[str, Any]:
@@ -228,6 +231,11 @@ class ApexEngine:
             finding_number = self._workflow_tests(
                 endpoints, sessions, client, store, result, finding_number
             )
+            if self.config.invariants_enabled:
+                rules = DEFAULT_INVARIANT_RULES
+                if self.config.invariant_rules_file:
+                    rules = load_invariant_rules(self.config.invariant_rules_file)
+                result.invariant_report = evaluate_invariants(result.findings, rules)
         finally:
             result.requests_made = client.requests_made
             client.close()
@@ -237,6 +245,8 @@ class ApexEngine:
             scan_id = database.record_scan(session_a.base_url, len(endpoints), result.requests_made)
             database.record_resources(scan_id, result.resources)
             database.record_findings(scan_id, result.findings)
+            if result.invariant_report is not None:
+                database.record_invariant_report(scan_id, result.invariant_report)
         finally:
             database.close()
         return result

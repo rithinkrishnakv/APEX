@@ -106,6 +106,13 @@ class ScanConfig(BaseModel):
     mutation_enabled: bool = False
     mutation_dry_run: bool = False
     mutation_max_cycles: int = 10
+    # V5 authorization invariants. Enabled by default: evaluation is pure
+    # analysis over findings the scan already collected — it sends no
+    # requests and reclassifies nothing. ``invariant_rules_file`` may
+    # point at a JSON array of rule objects (see invariants.rules) to
+    # replace the built-in rule set for a scan.
+    invariants_enabled: bool = True
+    invariant_rules_file: str | None = None
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [
             "email",

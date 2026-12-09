@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.0.0] — 2026-12-09
+
+V5: authorization invariants.
+
+- Declarative invariant engine: reusable rules (owner-only-read, role-ceiling, tenant-containment, owner-only-write) evaluated over all findings the BOLA, BFLA, role-boundary, tenant-isolation, and workflow passes collected — pure analysis, no new requests, no reclassification
+- Per-rule verdicts — VIOLATED, INCONCLUSIVE (only below-minimum-state evidence, e.g. UNPROVEN), HOLDS — with a rule the scan never exercised reported as not exercised, not as proven safe; each violation names the finding, endpoint, owner, and actor
+- Content-sensitivity gate: violations whose underlying finding shared no sensitive fields carry a note to review what was actually exposed (or changed) before treating the violation as a confirmed authorization failure
+- Rules are data: `--invariants-file` loads a researcher-supplied JSON rule set in place of the built-ins, `--no-invariants` skips evaluation; the report is in JSON scan output and persisted per rule in SQLite
+- Fixture quick-start extended with the expected invariant report (all four rules VIOLATED on the vulnerable routes; owner-only-write HOLDS without `--enable-mutation`)
+
 ## [4.0.0] — 2026-12-08
 
 V4: safe workflow/state mutation.

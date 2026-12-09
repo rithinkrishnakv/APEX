@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apex-engine"
-version = "4.0.0"
+version = "5.0.0"
 description = "Deterministic active API security research engine (authorization / BOLA testing)."
 readme = "README.md"
 requires-python = ">=3.10"

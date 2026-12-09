@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from apex.invariants.engine import InvariantReport, RuleEvaluation
 from apex.models.core import ResourceRef
 from apex.models.findings import Finding
 
@@ -35,6 +36,12 @@ class ScanDatabase:
               scan_id INTEGER NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
               owner_session TEXT NOT NULL, source TEXT NOT NULL,
               PRIMARY KEY(scan_id, kind, value, owner_session)
+            );
+            CREATE TABLE IF NOT EXISTS invariant_reports (
+              scan_id INTEGER NOT NULL, rule TEXT NOT NULL, status TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              PRIMARY KEY(scan_id, rule),
+              FOREIGN KEY(scan_id) REFERENCES scans(id)
             );
             """
         )
@@ -72,6 +79,25 @@ class ScanDatabase:
                 (scan_id, resource.kind, resource.value, resource.owner_session, resource.location),
             )
         self.connection.commit()
+
+    def record_invariant_report(self, scan_id: int, report: InvariantReport) -> None:
+        for evaluation in report.evaluations:
+            self.connection.execute(
+                """INSERT OR REPLACE INTO invariant_reports
+                (scan_id, rule, status, payload_json) VALUES (?, ?, ?, ?)""",
+                (
+                    scan_id, evaluation.rule.name, evaluation.status.value,
+                    evaluation.model_dump_json(),
+                ),
+            )
+        self.connection.commit()
+
+    def list_invariant_reports(self, scan_id: int) -> list[RuleEvaluation]:
+        rows = self.connection.execute(
+            "SELECT payload_json FROM invariant_reports WHERE scan_id = ? ORDER BY rule",
+            (scan_id,),
+        ).fetchall()
+        return [RuleEvaluation.model_validate_json(row["payload_json"]) for row in rows]
 
     def list_findings(self) -> list[Finding]:
         rows = self.connection.execute("SELECT payload_json FROM findings ORDER BY finding_id").fetchall()

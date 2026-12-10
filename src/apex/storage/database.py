@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from apex.chains.engine import AttackChain, ChainReport
 from apex.invariants.engine import InvariantReport, RuleEvaluation
 from apex.models.core import ResourceRef
 from apex.models.findings import Finding
@@ -41,6 +42,12 @@ class ScanDatabase:
               scan_id INTEGER NOT NULL, rule TEXT NOT NULL, status TEXT NOT NULL,
               payload_json TEXT NOT NULL,
               PRIMARY KEY(scan_id, rule),
+              FOREIGN KEY(scan_id) REFERENCES scans(id)
+            );
+            CREATE TABLE IF NOT EXISTS chain_reports (
+              scan_id INTEGER NOT NULL, chain_id TEXT NOT NULL, pattern TEXT NOT NULL,
+              severity TEXT NOT NULL, payload_json TEXT NOT NULL,
+              PRIMARY KEY(scan_id, chain_id),
               FOREIGN KEY(scan_id) REFERENCES scans(id)
             );
             """
@@ -91,6 +98,25 @@ class ScanDatabase:
                 ),
             )
         self.connection.commit()
+
+    def record_chain_report(self, scan_id: int, report: ChainReport) -> None:
+        for chain in report.chains:
+            self.connection.execute(
+                """INSERT OR REPLACE INTO chain_reports
+                (scan_id, chain_id, pattern, severity, payload_json) VALUES (?, ?, ?, ?, ?)""",
+                (
+                    scan_id, chain.chain_id, chain.pattern, chain.severity.value,
+                    chain.model_dump_json(),
+                ),
+            )
+        self.connection.commit()
+
+    def list_chain_reports(self, scan_id: int) -> list[AttackChain]:
+        rows = self.connection.execute(
+            "SELECT payload_json FROM chain_reports WHERE scan_id = ? ORDER BY chain_id",
+            (scan_id,),
+        ).fetchall()
+        return [AttackChain.model_validate_json(row["payload_json"]) for row in rows]
 
     def list_invariant_reports(self, scan_id: int) -> list[RuleEvaluation]:
         rows = self.connection.execute(

@@ -1,5 +1,16 @@
 # Changelog
 
+## [6.0.0] — 2026-12-10
+
+V6: cross-finding attack-chain composition.
+
+- Declarative chain composer: links the findings a scan already collected into attack chains under researcher-declared patterns — pure analysis, no new requests, no reclassification, no new findings
+- Three built-in patterns — `tenant-enumeration-to-object-access`, `function-enumeration-to-object-access`, `read-to-write-same-victim` — each requiring one actor across all steps, a finding in at most one step, and the declared evidence link between consecutive steps (tenant exposure, function enumeration, same victim owner); `UNPROVEN` findings never link
+- Combined severity reasoning: all-`CONFIRMED` steps under a privilege-escalating pattern are `HIGH`, any `LIKELY` step drops to `MEDIUM`, non-escalating patterns cap at `MEDIUM` — with the reasoning named on every chain
+- Every chain carries the research-evidence caveat: the link is a hypothesis for human validation against the step evidence, not proof the steps were executed as one exploit; each step names its finding, endpoint, owner, actor, and evidence directory
+- Patterns are data: `--chains-file` loads a researcher-supplied JSON pattern set in place of the built-ins, `--no-chains` skips composition; the report is in JSON scan output and persisted per chain in SQLite
+- Fixture quick-start extended with the expected chain report (10 `HIGH` chains on the full mutation scan, 6 without mutation, none on the enforced routes)
+
 ## [5.0.0] — 2026-12-09
 
 V5: authorization invariants.

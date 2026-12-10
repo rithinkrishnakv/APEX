@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from apex.chains.engine import ChainReport, compose_chains
+from apex.chains.patterns import DEFAULT_CHAIN_PATTERNS, load_chain_patterns
 from apex.config.settings import ScanConfig
 from apex.diff.compare import compare_responses
 from apex.discovery.functions import discover_functions
@@ -56,6 +58,7 @@ class ScanResult:
     leftover_resources: list[CreatedResource] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     invariant_report: InvariantReport | None = None
+    chain_report: ChainReport | None = None
 
 
 def load_openapi_file(path: str | Path) -> dict[str, Any]:
@@ -236,6 +239,18 @@ class ApexEngine:
                 if self.config.invariant_rules_file:
                     rules = load_invariant_rules(self.config.invariant_rules_file)
                 result.invariant_report = evaluate_invariants(result.findings, rules)
+            if self.config.chains_enabled:
+                patterns = DEFAULT_CHAIN_PATTERNS
+                if self.config.chain_patterns_file:
+                    patterns = load_chain_patterns(self.config.chain_patterns_file)
+                session_tenants: dict[str, str] = {}
+                for session in sessions:
+                    tenant = tenant_of(session)
+                    if tenant is not None:
+                        session_tenants[session.name] = tenant
+                result.chain_report = compose_chains(
+                    result.findings, patterns, session_tenants
+                )
         finally:
             result.requests_made = client.requests_made
             client.close()
@@ -247,6 +262,8 @@ class ApexEngine:
             database.record_findings(scan_id, result.findings)
             if result.invariant_report is not None:
                 database.record_invariant_report(scan_id, result.invariant_report)
+            if result.chain_report is not None:
+                database.record_chain_report(scan_id, result.chain_report)
         finally:
             database.close()
         return result

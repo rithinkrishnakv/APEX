@@ -113,6 +113,13 @@ class ScanConfig(BaseModel):
     # replace the built-in rule set for a scan.
     invariants_enabled: bool = True
     invariant_rules_file: str | None = None
+    # V6 cross-finding attack chains. Enabled by default: composition is
+    # pure analysis over findings the scan already collected — it sends
+    # no requests and reclassifies nothing. ``chain_patterns_file`` may
+    # point at a JSON array of pattern objects (see chains.patterns) to
+    # replace the built-in pattern set for a scan.
+    chains_enabled: bool = True
+    chain_patterns_file: str | None = None
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [
             "email",

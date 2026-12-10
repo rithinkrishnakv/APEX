@@ -10,7 +10,7 @@
 
 # APEX
 
-APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries. V4 adds safe workflow/state-mutation testing: guarded, reversible create → verify → transition → cleanup cycles on resources the scan itself creates, so authorization checks cover state transitions without ever touching resources the researcher did not create. V5 adds a declarative authorization-invariant engine: reusable rules (owner-only access, role ceilings, tenant containment) evaluated across all the evidence the earlier modules collected, with a clear per-rule violation report.
+APEX is a lightweight, deterministic API authorization research engine for **authorized** testing. V1 actively replays a resource request made under Session A with Session B's credentials, then evaluates the response with ownership evidence, repeatability, and sanitized artifacts. V2 adds function-level (BFLA) and role-boundary testing: privileged operations discovered from the specification are replayed across every configured role session and judged against a role expectation matrix built from session identity metadata. V3 adds tenant-isolation rules: resources are replayed across sessions of different declared tenants and judged on the tenant fields the response carries. V4 adds safe workflow/state-mutation testing: guarded, reversible create → verify → transition → cleanup cycles on resources the scan itself creates, so authorization checks cover state transitions without ever touching resources the researcher did not create. V5 adds a declarative authorization-invariant engine: reusable rules (owner-only access, role ceilings, tenant containment) evaluated across all the evidence the earlier modules collected, with a clear per-rule violation report. V6 adds cross-finding attack-chain composition: individual findings are linked into chains wherever a declarative pattern's evidence conditions hold — tenant enumeration feeding object access, privileged-function use feeding object access, read access against a victim feeding write access against the same victim — with combined severity reasoning, presented as research evidence for human validation, not proof of a single exploit path.
 
 It is designed to investigate BOLA/IDOR-style cross-user object access and broken function-level authorization. It is not an AI product, a proxy, or a vulnerability scanner for targets you do not control or have explicit permission to test.
 
@@ -56,6 +56,14 @@ It is designed to investigate BOLA/IDOR-style cross-user object access and broke
 - Reports one verdict per rule: `VIOLATED` when a finding of a covered type meets the rule's minimum state (default `LIKELY`), `INCONCLUSIVE` when the only matching findings sit below it (the access was observed but the evidence cannot attribute it), and `HOLDS` when no finding of a covered type was produced. A rule the scan never exercised says so explicitly instead of claiming safety it did not test.
 - Each violation names the exact finding, endpoint, owner, and actor behind it, with a human-readable summary. A violation whose underlying finding shared no sensitive fields carries a content-sensitivity note — a privileged function that returns identical non-sensitive content to every caller can confirm as `BFLA` under body equivalence, and the report flags that for human review instead of presenting it as a confirmed leak of privileged data.
 - Rules are data, not code: `--invariants-file rules.json` loads a researcher-supplied JSON array of rule objects (`name`, `description`, `finding_types`, optional `minimum_state`) evaluated in place of the built-in set, and `--no-invariants` skips the evaluation entirely. The report is included in JSON scan output and persisted per rule in SQLite alongside the findings.
+
+## What V6 adds
+
+- Composes the findings a scan already collected into attack chains under declarative patterns — pure analysis, no new requests, no reclassification, no new findings. The three built-in patterns are `tenant-enumeration-to-object-access` (a `TENANT_ISOLATION` finding whose tenant evidence names a foreign tenant, followed by a `BOLA` against an object owned by a session of that tenant), `function-enumeration-to-object-access` (a `BFLA` or `ROLE_BOUNDARY` finding, followed by a `BOLA` by the same actor), and `read-to-write-same-victim` (a `BOLA` followed by a `WORKFLOW_MUTATION` against the same victim owner).
+- Every chain is one actor's story: all steps share the same actor session, each consecutive pair satisfies the pattern's declared evidence link (tenant exposure, function enumeration, or same victim owner), and a finding takes at most one step in a chain. `UNPROVEN` findings never link — evidence that cannot attribute an access cannot support a composed claim either.
+- Combined severity is reasoned from the steps, not asserted: a chain of `CONFIRMED` steps under a privilege-escalating pattern is `HIGH`, a chain with any `LIKELY` step drops to `MEDIUM`, and a non-escalating pattern caps at `MEDIUM`. The severity reason names the step states and the boundary crossed.
+- Every chain carries the same caveat in its record and in the text output: the composition is research evidence, not proof — the link is a hypothesis for human validation against the step evidence, and APEX does not claim the steps were executed as a single exploit. Each step names its finding, endpoint, owner, and actor, and points at that finding's evidence directory.
+- Patterns are data, not code: `--chains-file patterns.json` loads a researcher-supplied JSON array of pattern objects (`name`, `description`, `sequence`, `links`, optional `minimum_state`, `escalates_privilege`) composed instead of the built-in set, and `--no-chains` skips the composition entirely. The report is included in JSON scan output and persisted per chain in SQLite alongside the findings.
 
 APEX still does not automate destructive requests against resources it did not create, tenant workflow testing, browser traffic capture, or YAML parsing. These are deliberate future extension points, not claimed capabilities.
 
@@ -120,6 +128,24 @@ Every scan also ends with the V5 invariant report, evaluated over the findings a
 
 Without `--enable-mutation` the same scan reports `owner-only-write` as `HOLDS` (no workflow findings were produced, so the rule was not exercised) while the other three rules still report `VIOLATED`. A scan of only the enforced routes reports all four rules as `HOLDS`.
 
+Every scan also ends with the V6 chain report, composed over the same findings:
+
+```text
+[+] Attack chains:
+    [HIGH] tenant-enumeration-to-object-access: CHAIN-0001 (FINDING-0006 -> FINDING-0001)
+    [HIGH] tenant-enumeration-to-object-access: CHAIN-0002 (FINDING-0006 -> FINDING-0002)
+    [HIGH] function-enumeration-to-object-access: CHAIN-0003 (FINDING-0008 -> FINDING-0001)
+    [HIGH] function-enumeration-to-object-access: CHAIN-0004 (FINDING-0008 -> FINDING-0002)
+    [HIGH] function-enumeration-to-object-access: CHAIN-0005 (FINDING-0010 -> FINDING-0001)
+    [HIGH] function-enumeration-to-object-access: CHAIN-0006 (FINDING-0010 -> FINDING-0002)
+    [HIGH] read-to-write-same-victim: CHAIN-0007 (FINDING-0001 -> FINDING-0011)
+    [HIGH] read-to-write-same-victim: CHAIN-0008 (FINDING-0001 -> FINDING-0012)
+    [HIGH] read-to-write-same-victim: CHAIN-0009 (FINDING-0002 -> FINDING-0011)
+    [HIGH] read-to-write-same-victim: CHAIN-0010 (FINDING-0002 -> FINDING-0012)
+```
+
+All ten chains are `HIGH` — every step is `CONFIRMED` and every pattern crosses a privilege boundary. Without `--enable-mutation` the same scan composes the first six chains only (no workflow findings exist for the read-to-write pattern); a scan of only the enforced routes composes none.
+
 For CI or tooling use JSON output:
 
 ```bash
@@ -153,7 +179,7 @@ apex findings  List persisted scan findings from SQLite.
 apex evidence  Print a finding's metadata artifact.
 ```
 
-Scan tuning options: `--rate-limit`, `--max-requests`, `--timeout`, `--concurrency` (reserved for the V1 sequential scheduler), `--repeats`, `--output-dir`, and `--database`. Mutation testing is opt-in: `--enable-mutation` turns on the V4 workflow pass, and `--mutation-dry-run` plans the cycles without sending any state-changing request. Invariant evaluation is on by default: `--no-invariants` skips it, and `--invariants-file` loads a researcher-supplied JSON rule set in place of the built-in rules.
+Scan tuning options: `--rate-limit`, `--max-requests`, `--timeout`, `--concurrency` (reserved for the V1 sequential scheduler), `--repeats`, `--output-dir`, and `--database`. Mutation testing is opt-in: `--enable-mutation` turns on the V4 workflow pass, and `--mutation-dry-run` plans the cycles without sending any state-changing request. Invariant evaluation is on by default: `--no-invariants` skips it, and `--invariants-file` loads a researcher-supplied JSON rule set in place of the built-in rules. Chain composition is on by default: `--no-chains` skips it, and `--chains-file` loads a researcher-supplied JSON pattern set in place of the built-in patterns.
 
 ## Finding states
 
@@ -175,6 +201,18 @@ An invariant report is a second-layer judgement over a scan's findings, not a fi
 | `HOLDS` | No finding of a covered type was produced. When the scan produced no matching findings at all, the report notes the rule was not exercised rather than claiming it was proven safe. |
 
 A violation whose underlying finding shared no sensitive fields carries a content-sensitivity note: review what was actually exposed (or, for a state transition, what actually changed) before treating it as a confirmed authorization failure.
+
+## Attack chains
+
+An attack-chain report is a second-layer composition over a scan's findings, not a finding itself: it says which independently collected findings link into a plausible escalation path for one actor. Each chain records its pattern, its steps in order (each step naming its finding, endpoint, owner, actor, and evidence directory), the evidence link between consecutive steps, and a combined severity with its reasoning:
+
+| Severity | Meaning |
+| --- | --- |
+| `HIGH` | Every step is `CONFIRMED` and the pattern crosses a privilege boundary (tenant enumeration to object access, privileged-function use to object access, read to write against the same victim). |
+| `MEDIUM` | At least one step is `LIKELY` rather than `CONFIRMED`, or the pattern does not cross a privilege boundary. |
+| `LOW` | A non-escalating pattern whose weakest step is `LIKELY`. |
+
+A chain never reclassifies its steps and never claims the steps were executed as one exploit: the link is a hypothesis for human validation against the step evidence, stated as a caveat on every chain. `UNPROVEN` findings never link, and a scan whose findings satisfy no pattern reports that explicitly instead of claiming no escalation is possible.
 
 ## Evidence
 
@@ -227,6 +265,8 @@ response normalization + differential comparison + ownership/role/tenant analysi
 deterministic BOLA/BFLA/role-boundary/tenant-isolation classification → SQLite + redacted evidence
           ↓
 declarative invariant evaluation over all collected findings → per-rule violation report
+          ↓
+declarative attack-chain composition over all collected findings → per-chain severity report
 ```
 
 The modules under `src/apex/verification`, `properties`, `mutation`, and `findings` form the intended extension seams for workflow tests and additional protocols.
@@ -239,11 +279,11 @@ ruff check src tests
 mypy src
 ```
 
-The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function. The V3 tenant tests confirm cross-tenant leaks on the order and tenant-user routes in both directions, emit nothing for the tenant-enforced routes, and never flag same-tenant sessions or sessions without tenant metadata. The V4 workflow tests confirm `PATCH` and `DELETE` transitions on the vulnerable note route for every ordered session pair, emit nothing for the ownership-enforced note route, prove the dry run plans without sending state-changing requests, prove the pass stays off by default, and prove every created note is cleaned up with no leftovers. The V5 invariant tests prove each finding type violates exactly its rule, that `UNPROVEN` evidence leaves a rule `INCONCLUSIVE` rather than violated, that a rule with no matching findings reports `HOLDS` with a not-exercised note, that the content-sensitivity gate flags violations sharing no sensitive fields, that custom rule files replace the built-in set, and that a full fixture scan violates all four rules with the documented counts while a secure-only scan holds them all.
+The integration tests start the local Flask API and prove that the vulnerable endpoint is detected, the ownership-enforced endpoint is not emitted, dynamic response fields normalize, evidence redaction works, and the V2 function tests confirm BFLA on the unchecked admin function, confirm the role-boundary leak on the admin-owned export, and emit nothing for the role-enforced function. The V3 tenant tests confirm cross-tenant leaks on the order and tenant-user routes in both directions, emit nothing for the tenant-enforced routes, and never flag same-tenant sessions or sessions without tenant metadata. The V4 workflow tests confirm `PATCH` and `DELETE` transitions on the vulnerable note route for every ordered session pair, emit nothing for the ownership-enforced note route, prove the dry run plans without sending state-changing requests, prove the pass stays off by default, and prove every created note is cleaned up with no leftovers. The V5 invariant tests prove each finding type violates exactly its rule, that `UNPROVEN` evidence leaves a rule `INCONCLUSIVE` rather than violated, that a rule with no matching findings reports `HOLDS` with a not-exercised note, that the content-sensitivity gate flags violations sharing no sensitive fields, that custom rule files replace the built-in set, and that a full fixture scan violates all four rules with the documented counts while a secure-only scan holds them all. The V6 chain tests prove each built-in pattern links exactly its intended steps (tenant enumeration to object access, privileged-function use to object access, read to write against the same victim), that steps must share one actor and the declared link evidence, that `UNPROVEN` and `FALSE_POSITIVE` findings never link, that the severity reasoning drops a `LIKELY` chain to `MEDIUM` and caps a non-escalating pattern at `MEDIUM`, that custom pattern files replace the built-in set, and that a full fixture scan composes ten `HIGH` chains with the documented step pairs while a secure-only scan composes none.
 
 ## Limitations
 
-APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. Tenant boundaries come only from researcher-supplied `tenant_id` metadata, and a tenant finding requires tenant fields in the response naming a foreign tenant — a resource whose representation carries no tenant fields can show cross-tenant access but never confirms as a tenant leak. Workflow mutation is opt-in (`--enable-mutation`) and only ever touches resources the scan created itself: a plan needs a `DELETE` cleanup endpoint, a create step whose ownership the owner session verifies, and a transition field whose replacement value can be derived safely — a cycle that cannot be verified or cleaned up is abandoned, never forced. Invariant rules are researcher-declared expectations evaluated over the findings a scan already collected: they send no requests, reclassify no finding, and a rule whose covered finding types never appear is reported as not exercised, not as proven safe. It does not send destructive or state-changing requests against resources it did not create. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
+APEX uses explicit session identity metadata and available API owner fields as evidence; it does not infer authorization intent from status codes alone. It currently tests GET endpoints with OpenAPI path parameters and conservative known-resource matching, plus read-only function-level endpoints identified by specification privilege signals. Role expectations come only from researcher-supplied identity metadata, configured privileged roles, and declared security scopes — never from observed responses. Tenant boundaries come only from researcher-supplied `tenant_id` metadata, and a tenant finding requires tenant fields in the response naming a foreign tenant — a resource whose representation carries no tenant fields can show cross-tenant access but never confirms as a tenant leak. Workflow mutation is opt-in (`--enable-mutation`) and only ever touches resources the scan created itself: a plan needs a `DELETE` cleanup endpoint, a create step whose ownership the owner session verifies, and a transition field whose replacement value can be derived safely — a cycle that cannot be verified or cleaned up is abandoned, never forced. Invariant rules are researcher-declared expectations evaluated over the findings a scan already collected: they send no requests, reclassify no finding, and a rule whose covered finding types never appear is reported as not exercised, not as proven safe. Chain patterns are researcher-declared compositions over the same findings: they send no requests, reclassify no finding, and create no new finding — a chain is a hypothesis for human validation against the step evidence, and a scan whose findings satisfy no pattern reports that explicitly rather than claiming no escalation is possible. It does not send destructive or state-changing requests against resources it did not create. Treat results as research evidence for responsible validation and reporting, not as proof without reviewing the artifacts and program scope.
 
 ## Roadmap
 
@@ -251,7 +291,7 @@ APEX uses explicit session identity metadata and available API owner fields as e
 - V3: tenant isolation rules — **done** (3.0.0)
 - V4: safe workflow/state mutation — **done** (4.0.0)
 - V5: authorization invariants — **done** (5.0.0)
-- V6: cross-finding attack-chain composition
+- V6: cross-finding attack-chain composition — **done** (6.0.0)
 - V7: additional API protocols
 - V8 (proposed): BOPLA / mass-assignment (property-level authorization) tests
 - V9 (proposed): token & session confusion checks (cross-session token replay, audience/issuer mismatch evidence)

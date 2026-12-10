@@ -22,6 +22,7 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         database_path=args.database, log_level=args.log_level,
         mutation_enabled=args.enable_mutation, mutation_dry_run=args.mutation_dry_run,
         invariants_enabled=not args.no_invariants, invariant_rules_file=args.invariants_file,
+        chains_enabled=not args.no_chains, chain_patterns_file=args.chains_file,
     )
 
 
@@ -56,6 +57,15 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
         "--invariants-file", default=None,
         help="JSON file of declarative invariant rules (name, description, "
         "finding_types, minimum_state) evaluated instead of the built-in rules",
+    )
+    parser.add_argument(
+        "--no-chains", action="store_true",
+        help="skip the V6 cross-finding attack-chain composition over the scan's findings",
+    )
+    parser.add_argument(
+        "--chains-file", default=None,
+        help="JSON file of declarative chain patterns (name, description, "
+        "sequence, links, minimum_state) composed instead of the built-in patterns",
     )
 
 
@@ -138,6 +148,11 @@ def main(argv: list[str] | None = None) -> int:
                 if result.invariant_report is not None
                 else None
             ),
+            "chain_report": (
+                result.chain_report.model_dump(mode="json")
+                if result.chain_report is not None
+                else None
+            ),
         }
         if args.format == "json":
             _emit(summary, "json")
@@ -159,6 +174,19 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"    {violation.finding_id}: {violation.summary}")
                         if violation.sensitivity_note:
                             print(f"    note: {violation.sensitivity_note}")
+            if result.chain_report is not None:
+                print("[+] Attack chains:")
+                if not result.chain_report.chains:
+                    print("    no findings composed into chains")
+                for chain in result.chain_report.chains:
+                    print(f"    {chain.summary_line()}")
+                    print(f"    {chain.summary}")
+                    for step in chain.steps:
+                        if step.link:
+                            print(f"    link: {step.link}")
+                    print(f"    note: {chain.caveat}")
+                for note in result.chain_report.notes:
+                    print(f"    note: {note}")
             if result.leftover_resources:
                 for leftover in result.leftover_resources:
                     print(f"[!] LEFTOVER: {leftover.kind}={leftover.value} created by "

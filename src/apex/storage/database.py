@@ -10,6 +10,7 @@ from apex.chains.engine import AttackChain, ChainReport
 from apex.invariants.engine import InvariantReport, RuleEvaluation
 from apex.models.core import ResourceRef
 from apex.models.findings import Finding
+from apex.protocols.inventory import ProtocolInventory, ProtocolReport
 
 
 class ScanDatabase:
@@ -48,6 +49,12 @@ class ScanDatabase:
               scan_id INTEGER NOT NULL, chain_id TEXT NOT NULL, pattern TEXT NOT NULL,
               severity TEXT NOT NULL, payload_json TEXT NOT NULL,
               PRIMARY KEY(scan_id, chain_id),
+              FOREIGN KEY(scan_id) REFERENCES scans(id)
+            );
+            CREATE TABLE IF NOT EXISTS protocol_reports (
+              scan_id INTEGER NOT NULL, protocol TEXT NOT NULL, source TEXT NOT NULL,
+              operation_count INTEGER NOT NULL, payload_json TEXT NOT NULL,
+              PRIMARY KEY(scan_id, protocol, source),
               FOREIGN KEY(scan_id) REFERENCES scans(id)
             );
             """
@@ -110,6 +117,26 @@ class ScanDatabase:
                 ),
             )
         self.connection.commit()
+
+    def record_protocol_report(self, scan_id: int, report: ProtocolReport) -> None:
+        for inventory in report.inventories:
+            self.connection.execute(
+                """INSERT OR REPLACE INTO protocol_reports
+                (scan_id, protocol, source, operation_count, payload_json)
+                VALUES (?, ?, ?, ?, ?)""",
+                (
+                    scan_id, inventory.protocol, inventory.source,
+                    len(inventory.operations), inventory.model_dump_json(),
+                ),
+            )
+        self.connection.commit()
+
+    def list_protocol_reports(self, scan_id: int) -> list[ProtocolInventory]:
+        rows = self.connection.execute(
+            "SELECT payload_json FROM protocol_reports WHERE scan_id = ? ORDER BY protocol",
+            (scan_id,),
+        ).fetchall()
+        return [ProtocolInventory.model_validate_json(row["payload_json"]) for row in rows]
 
     def list_chain_reports(self, scan_id: int) -> list[AttackChain]:
         rows = self.connection.execute(

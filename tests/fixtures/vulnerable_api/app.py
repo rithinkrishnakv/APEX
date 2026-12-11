@@ -76,6 +76,87 @@ def _response(order_id: str):
         return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
     return jsonify({**order, **_dynamic()})
 
+# --- V7 GraphQL fixture -------------------------------------------------
+# A hand-rolled GraphQL endpoint (no extra dependency): introspection,
+# one vulnerable object query, one ownership-enforced object query that
+# denies with HTTP 200 + data:null + errors (the status-code trap), a
+# privileged no-argument query, and a mutation APEX must inventory but
+# never send. GRAPHQL_MUTATION_CALLS lets tests prove it never did.
+GRAPHQL_MUTATION_CALLS: list[str] = []
+
+
+def _gql_type(name: str, kind: str = "OBJECT", fields: list | None = None) -> dict:
+    return {
+        "name": name, "kind": kind, "description": None,
+        "fields": fields, "inputFields": None, "enumValues": None,
+        "possibleTypes": None,
+    }
+
+
+def _gql_ref(name: str, kind: str = "OBJECT") -> dict:
+    return {"kind": kind, "name": name, "ofType": None}
+
+
+def _gql_non_null(inner: dict) -> dict:
+    return {"kind": "NON_NULL", "name": None, "ofType": inner}
+
+
+def _gql_field(name: str, type_ref: dict, args: list | None = None,
+               description: str | None = None) -> dict:
+    return {
+        "name": name, "description": description, "args": args or [],
+        "type": type_ref, "isDeprecated": False, "deprecationReason": None,
+    }
+
+
+def _gql_id_arg(name: str = "id") -> dict:
+    return {
+        "name": name, "description": None,
+        "type": _gql_non_null(_gql_ref("ID", "SCALAR")), "defaultValue": None,
+    }
+
+
+def _graphql_schema() -> dict:
+    order_fields = [
+        _gql_field("id", _gql_ref("ID", "SCALAR")),
+        _gql_field("user_id", _gql_ref("String", "SCALAR")),
+        _gql_field("tenant_id", _gql_ref("String", "SCALAR")),
+        _gql_field("email", _gql_ref("String", "SCALAR")),
+        _gql_field("order_total", _gql_ref("Int", "SCALAR")),
+    ]
+    return {
+        "queryType": {"name": "Query"},
+        "mutationType": {"name": "Mutation"},
+        "subscriptionType": {"name": "Subscription"},
+        "types": [
+            _gql_type("Query", fields=[
+                _gql_field("order", _gql_ref("Order"), [_gql_id_arg()]),
+                _gql_field("secureOrder", _gql_ref("Order"), [_gql_id_arg()]),
+                _gql_field(
+                    "adminUsers",
+                    {"kind": "LIST", "name": None, "ofType": _gql_ref("User")},
+                    description="Admin user listing",
+                ),
+            ]),
+            _gql_type("Mutation", fields=[
+                _gql_field("deleteOrder", _gql_ref("Boolean", "SCALAR"), [_gql_id_arg()]),
+            ]),
+            _gql_type("Subscription", fields=[
+                _gql_field("orderUpdated", _gql_ref("Order"), [_gql_id_arg()]),
+            ]),
+            _gql_type("Order", fields=order_fields),
+            _gql_type("User", fields=[
+                _gql_field("user_id", _gql_ref("String", "SCALAR")),
+                _gql_field("role", _gql_ref("String", "SCALAR")),
+                _gql_field("email", _gql_ref("String", "SCALAR")),
+            ]),
+            _gql_type("ID", "SCALAR"),
+            _gql_type("String", "SCALAR"),
+            _gql_type("Int", "SCALAR"),
+            _gql_type("Boolean", "SCALAR"),
+        ],
+    }
+
 
 def create_app() -> Flask:
     app = Flask(__name__)
@@ -247,6 +328,47 @@ def create_app() -> Flask:
             return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
         NOTES.pop(note_id, None)
         return jsonify({"deleted": note_id, **_dynamic()})
+
+    @app.post("/graphql")
+    def graphql():
+        """V7 GraphQL surface: vulnerable + enforced object queries.
+
+        ``order`` checks authentication only; ``secureOrder`` enforces
+        ownership and denies the GraphQL way — HTTP 200, the field
+        null, an errors array — so a status-code-only check would
+        report a leak where the boundary held. ``deleteOrder`` is a
+        mutation: APEX must inventory it and never send it.
+        """
+        user = _user()
+        if not user:
+            return jsonify({"errors": [{"message": "unauthorized"}]}), 401
+        body = request.get_json(silent=True) or {}
+        query = str(body.get("query") or "")
+        variables = body.get("variables") or {}
+        if "__schema" in query:
+            return jsonify({"data": {"__schema": _graphql_schema()}})
+        if "deleteOrder" in query:
+            GRAPHQL_MUTATION_CALLS.append(str(variables.get("id")))
+            ORDERS.pop(str(variables.get("id")), None)
+            return jsonify({"data": {"deleteOrder": True}})
+        for field in ("secureOrder", "order"):
+            if field in query:
+                order = ORDERS.get(str(variables.get("id")))
+                if order is None:
+                    return jsonify({
+                        "data": {field: None},
+                        "errors": [{"message": "not found", "path": [field]}],
+                    })
+                if field == "secureOrder" and order["user_id"] != user:
+                    return jsonify({
+                        "data": {field: None},
+                        "errors": [{"message": "forbidden", "path": [field]}],
+                    })
+                return jsonify({"data": {field: dict(order)}})
+        return jsonify({
+            "data": None,
+            "errors": [{"message": "unknown operation"}],
+        }), 400
 
     return app
 

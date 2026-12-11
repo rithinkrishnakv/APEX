@@ -53,6 +53,22 @@ def is_cleanup_allowed(
     return registry.contains(resource)
 
 
+def is_graphql_operation_allowed(operation_kind: str, config: ScanConfig) -> bool:
+    """Gate for V7 GraphQL requests.
+
+    GraphQL rides on HTTP POST, so the transport method cannot carry
+    the safety decision — the operation kind does. Only ``query``
+    operations (read-only by GraphQL semantics) may be sent, and only
+    when the researcher explicitly named a GraphQL endpoint or
+    supplied an introspection file. Mutations are state-changing by
+    definition and subscriptions open streams; both are inventoried
+    and never executed, whatever they are named.
+    """
+    if operation_kind != "query":
+        return False
+    return bool(config.graphql_path or config.graphql_introspection_file)
+
+
 def build_safe_url(base_url: str, template: str, values: dict[str, str]) -> str:
     path, _ = fill_path(template, values)
     return base_url.rstrip("/") + path

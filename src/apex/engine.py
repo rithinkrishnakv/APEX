@@ -29,17 +29,40 @@ from apex.models.core import (
     SessionSpec,
     WorkflowPlan,
 )
-from apex.models.findings import Finding, FindingType, TenantEvidenceModel, WorkflowEvidenceModel
+from apex.models.findings import (
+    Finding,
+    FindingType,
+    ProtocolEvidenceModel,
+    TenantEvidenceModel,
+    WorkflowEvidenceModel,
+)
 from apex.mutation.engine import auth_context_mutation, fill_path, transition_value
 from apex.mutation.registry import CreatedResourceRegistry
 from apex.openapi.parser import parse_openapi
 from apex.properties.ownership import analyze_ownership
 from apex.properties.roles import RoleExpectation, build_role_matrix, find_role_values
 from apex.properties.tenants import analyze_tenant_evidence, tenant_of
-from apex.safety.governor import is_allowed, is_cleanup_allowed, is_mutation_endpoint_allowed
+from apex.protocols.graphql import (
+    INTROSPECTION_QUERY,
+    build_query,
+    field_accessed,
+    field_payload,
+    load_introspection_file,
+    parse_introspection,
+    variable_value,
+)
+from apex.protocols.grpc import load_descriptor_file, parse_descriptor
+from apex.protocols.inventory import ProtocolInventory, ProtocolReport
+from apex.safety.governor import (
+    is_allowed,
+    is_cleanup_allowed,
+    is_graphql_operation_allowed,
+    is_mutation_endpoint_allowed,
+)
 from apex.storage.database import ScanDatabase
 from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
+from apex.verification.graphql import verify_graphql_access
 from apex.verification.tenant import verify_tenant_isolation
 from apex.verification.workflow import verify_workflow_mutation
 
@@ -59,6 +82,8 @@ class ScanResult:
     warnings: list[str] = field(default_factory=list)
     invariant_report: InvariantReport | None = None
     chain_report: ChainReport | None = None
+    protocol_candidates: int = 0
+    protocol_report: ProtocolReport | None = None
 
 
 def load_openapi_file(path: str | Path) -> dict[str, Any]:
@@ -125,6 +150,34 @@ def _request_for(
         url=session.base_url.rstrip("/") + path,
         headers=headers,
         json_body=json_body,
+    )
+
+
+def _graphql_request(
+    session: SessionSpec,
+    graphql_path: str,
+    query: str,
+    variables: dict[str, Any],
+    operation_name: str,
+) -> PreparedRequest:
+    """A GraphQL-over-HTTP request under one session's credentials.
+
+    The endpoint is always a path on the session's own target host —
+    the same-host invariant the REST passes enforce — never a URL the
+    schema or a file could redirect elsewhere.
+    """
+    headers = dict(session.headers)
+    if session.cookies:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in session.cookies.items())
+    return PreparedRequest(
+        method="POST",
+        url=session.base_url.rstrip("/") + graphql_path,
+        headers=headers,
+        json_body={
+            "query": query,
+            "variables": variables,
+            "operationName": operation_name,
+        },
     )
 
 
@@ -234,6 +287,9 @@ class ApexEngine:
             finding_number = self._workflow_tests(
                 endpoints, sessions, client, store, result, finding_number
             )
+            finding_number = self._protocol_tests(
+                sessions, client, store, result, finding_number
+            )
             if self.config.invariants_enabled:
                 rules = DEFAULT_INVARIANT_RULES
                 if self.config.invariant_rules_file:
@@ -264,6 +320,8 @@ class ApexEngine:
                 database.record_invariant_report(scan_id, result.invariant_report)
             if result.chain_report is not None:
                 database.record_chain_report(scan_id, result.chain_report)
+            if result.protocol_report is not None:
+                database.record_protocol_report(scan_id, result.protocol_report)
         finally:
             database.close()
         return result
@@ -860,6 +918,261 @@ class ApexEngine:
                 # The resource is gone; no further transition can run on it.
                 return finding_number, True
         return finding_number, False
+
+    def _protocol_tests(
+        self,
+        sessions: list[SessionSpec],
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> int:
+        """Run V7 additional-protocol discovery and GraphQL experiments.
+
+        GraphQL: the schema is inventoried from live introspection (or
+        a researcher-supplied introspection file), and each testable
+        object-access query field is replayed across sessions with the
+        owner's known resources — the V1 BOLA experiment over a
+        different transport, judged on the returned ``data`` payload
+        and ownership evidence, never on the HTTP status alone.
+        Mutations and subscriptions are inventoried and never sent.
+
+        gRPC: a researcher-supplied reflection/descriptor artifact is
+        inventoried into the same operation model. APEX bundles no
+        gRPC transport, so methods are discovery only — the report
+        says so per operation instead of claiming coverage it lacks.
+
+        Protocol findings reuse the BOLA type, so the V5 invariant and
+        V6 chain passes judge them alongside REST findings; the
+        protocol evidence on each finding names the surface.
+        """
+        config = self.config
+        if not (config.graphql_path or config.graphql_introspection_file or config.grpc_descriptor_file):
+            return finding_number
+        inventories: list[ProtocolInventory] = []
+        notes: list[str] = []
+        experiments = 0
+
+        if config.grpc_descriptor_file:
+            payload = load_descriptor_file(config.grpc_descriptor_file)
+            inventories.append(
+                parse_descriptor(payload, source=f"descriptor file {config.grpc_descriptor_file}")
+            )
+
+        if config.graphql_path or config.graphql_introspection_file:
+            graphql_path = config.graphql_path or "/graphql"
+            if not graphql_path.startswith("/") or "://" in graphql_path:
+                raise ValueError(
+                    "graphql_path must be a path on the target host (e.g. /graphql), "
+                    "not a URL"
+                )
+            surface = None
+            if config.graphql_introspection_file:
+                payload = load_introspection_file(config.graphql_introspection_file)
+                surface = parse_introspection(
+                    payload,
+                    source=f"introspection file {config.graphql_introspection_file}",
+                    endpoint=graphql_path,
+                )
+            else:
+                introspection_request = _graphql_request(
+                    sessions[0], graphql_path, INTROSPECTION_QUERY, {}, "ApexIntrospection"
+                )
+                try:
+                    response = client.request(
+                        introspection_request.method,
+                        introspection_request.url,
+                        introspection_request.headers,
+                        json_body=introspection_request.json_body,
+                    )
+                except BudgetExceeded as exc:
+                    result.warnings.append(str(exc))
+                    result.protocol_report = ProtocolReport(inventories=inventories, notes=notes)
+                    return finding_number
+                try:
+                    surface = parse_introspection(
+                        response.json_body, source="live introspection", endpoint=graphql_path
+                    )
+                except ValueError as exc:
+                    # Introspection disabled is a common, legitimate
+                    # configuration. It is reported as an unexamined
+                    # surface — never as an empty, safe one — and the
+                    # rest of the scan stands.
+                    result.warnings.append(
+                        f"GraphQL introspection at {graphql_path} yielded no schema "
+                        f"({exc}); the GraphQL surface was not examined. Supply "
+                        "--graphql-introspection-file to inventory it offline."
+                    )
+                    inventories.append(
+                        ProtocolInventory(
+                            protocol="graphql",
+                            source="live introspection",
+                            endpoint=graphql_path,
+                            notes=["introspection yielded no schema; surface not examined"],
+                        )
+                    )
+            if surface is not None:
+                inventories.append(surface.inventory)
+                finding_number, experiments, aborted = self._graphql_experiments(
+                    surface, graphql_path, sessions, client, store, result, finding_number
+                )
+                if aborted:
+                    result.protocol_candidates = experiments
+                    result.protocol_report = ProtocolReport(
+                        inventories=inventories, experiments=experiments, notes=notes
+                    )
+                    return finding_number
+
+        result.protocol_candidates = experiments
+        result.protocol_report = ProtocolReport(
+            inventories=inventories, experiments=experiments, notes=notes
+        )
+        return finding_number
+
+    def _graphql_experiments(
+        self,
+        surface: Any,
+        graphql_path: str,
+        sessions: list[SessionSpec],
+        client: HttpClient,
+        store: EvidenceStore,
+        result: ScanResult,
+        finding_number: int,
+    ) -> tuple[int, int, bool]:
+        """Replay each testable GraphQL query field across sessions.
+
+        Returns ``(finding_number, experiments, aborted)``; ``aborted``
+        is True only when the request budget ran out. Every ordered
+        owner/actor pair with a matching known resource is one
+        experiment, mirroring the tenant pass's both-directions rule.
+        """
+        experiments = 0
+        dynamic = set(self.config.dynamic_fields + self.config.ignored_fields)
+        for operation in surface.inventory.testable_operations:
+            if not is_graphql_operation_allowed(operation.kind, self.config):
+                continue
+            selection = surface.selection_for(operation)
+            operation_name, query = build_query(operation, selection)
+            for owner in sessions:
+                resources = [
+                    ref
+                    for ref in known_resources(owner.known_resources, owner.name)
+                    if ref.kind.lower() in operation.resource_kinds
+                ]
+                for resource in resources:
+                    variables = {
+                        operation.resource_argument: variable_value(operation, resource.value)
+                    }
+                    owner_request = _graphql_request(
+                        owner, graphql_path, query, variables, operation_name
+                    )
+                    try:
+                        owner_response = client.request(
+                            owner_request.method,
+                            owner_request.url,
+                            owner_request.headers,
+                            json_body=owner_request.json_body,
+                        )
+                    except BudgetExceeded as exc:
+                        result.warnings.append(str(exc))
+                        return finding_number, experiments, True
+                    owner_accessed = field_accessed(
+                        owner_response.status, owner_response.json_body, operation.name
+                    )
+                    # Ownership is checked only against the resource's
+                    # owner session, exactly as in the REST BOLA pass.
+                    ownership = analyze_ownership(
+                        field_payload(owner_response.json_body, operation.name),
+                        self.config.identity_fields,
+                        [owner],
+                    )
+                    for actor in sessions:
+                        if actor.name == owner.name:
+                            continue
+                        actor_request = _graphql_request(
+                            actor, graphql_path, query, variables, operation_name
+                        )
+                        responses = []
+                        try:
+                            for _ in range(self.config.repeats):
+                                responses.append(
+                                    client.request(
+                                        actor_request.method,
+                                        actor_request.url,
+                                        actor_request.headers,
+                                        json_body=actor_request.json_body,
+                                    )
+                                )
+                        except BudgetExceeded as exc:
+                            result.warnings.append(str(exc))
+                            return finding_number, experiments, True
+                        experiments += 1
+                        first = responses[0]
+                        actor_accessed = [
+                            field_accessed(r.status, r.json_body, operation.name)
+                            for r in responses
+                        ]
+                        diff = compare_responses(
+                            owner_response, first, dynamic, self.config.sensitive_fields
+                        )
+                        state, reason = verify_graphql_access(
+                            owner_accessed, actor_accessed, ownership, diff
+                        )
+                        if state.value == "FALSE_POSITIVE":
+                            continue
+                        finding_number += 1
+                        finding = Finding(
+                            finding_id=f"FINDING-{finding_number:04d}",
+                            type=FindingType.BOLA,
+                            state=state,
+                            endpoint=f"{graphql_path}#{operation.name}",
+                            method="POST",
+                            resource_kind=resource.kind,
+                            resource_value=resource.value,
+                            owner_session=owner.name,
+                            test_session=actor.name,
+                            observed=(
+                                f"Session {actor.name} received GraphQL data for "
+                                f"'{operation.name}' (HTTP {first.status})"
+                            ),
+                            sensitive_fields=diff.shared_sensitive,
+                            reproduction_success=sum(actor_accessed),
+                            reproduction_total=len(responses),
+                            ownership=ownership,
+                            protocol=ProtocolEvidenceModel(
+                                protocol="graphql",
+                                operation=operation.name,
+                                operation_kind=operation.kind,
+                                notes=[
+                                    "read-only query operation over HTTP POST transport",
+                                    f"resource argument '{operation.resource_argument}' "
+                                    f"addressed known {resource.kind}={resource.value}",
+                                ],
+                            ),
+                            reason=reason,
+                        )
+                        mutations = [auth_context_mutation(owner, actor)]
+                        finding.evidence_dir = str(
+                            Path(self.config.output_dir) / finding.finding_id
+                        )
+                        evidence_dir = store.write(
+                            finding,
+                            owner_request,
+                            actor_request,
+                            owner_response,
+                            first,
+                            mutations,
+                            {
+                                "comparison_notes": diff.notes,
+                                "protocol": "graphql",
+                                "operation": operation.name,
+                                "operation_kind": operation.kind,
+                                "selection": selection,
+                            },
+                        )
+                        finding.evidence_dir = str(evidence_dir)
+                        result.findings.append(finding)
+        return finding_number, experiments, False
 
     def _workflow_cleanup(
         self,

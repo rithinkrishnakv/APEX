@@ -23,6 +23,9 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         mutation_enabled=args.enable_mutation, mutation_dry_run=args.mutation_dry_run,
         invariants_enabled=not args.no_invariants, invariant_rules_file=args.invariants_file,
         chains_enabled=not args.no_chains, chain_patterns_file=args.chains_file,
+        graphql_path=args.graphql_path,
+        graphql_introspection_file=args.graphql_introspection_file,
+        grpc_descriptor_file=args.grpc_descriptor_file,
     )
 
 
@@ -66,6 +69,24 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
         "--chains-file", default=None,
         help="JSON file of declarative chain patterns (name, description, "
         "sequence, links, minimum_state) composed instead of the built-in patterns",
+    )
+    parser.add_argument(
+        "--graphql-path", default=None,
+        help="GraphQL endpoint path on the target host (e.g. /graphql): inventory "
+        "the schema by introspection and replay read-only object-access query "
+        "fields across sessions; mutations and subscriptions are never sent",
+    )
+    parser.add_argument(
+        "--graphql-introspection-file", default=None,
+        help="JSON file holding a saved GraphQL introspection result, used instead "
+        "of live introspection when the target disables it (endpoint defaults to "
+        "/graphql unless --graphql-path names another)",
+    )
+    parser.add_argument(
+        "--grpc-descriptor-file", default=None,
+        help="JSON file holding a gRPC FileDescriptorSet, FileDescriptorProto, or "
+        "reflection service list: the methods are inventoried for manual "
+        "follow-up (APEX bundles no gRPC transport and never invokes them)",
     )
 
 
@@ -153,6 +174,12 @@ def main(argv: list[str] | None = None) -> int:
                 if result.chain_report is not None
                 else None
             ),
+            "protocol_candidates": result.protocol_candidates,
+            "protocol_report": (
+                result.protocol_report.model_dump(mode="json")
+                if result.protocol_report is not None
+                else None
+            ),
         }
         if args.format == "json":
             _emit(summary, "json")
@@ -187,6 +214,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    note: {chain.caveat}")
                 for note in result.chain_report.notes:
                     print(f"    note: {note}")
+            if result.protocol_report is not None:
+                print("[+] Protocol surfaces:")
+                for line in result.protocol_report.summary_lines():
+                    print(f"    {line}")
             if result.leftover_resources:
                 for leftover in result.leftover_resources:
                     print(f"[!] LEFTOVER: {leftover.kind}={leftover.value} created by "

@@ -24,7 +24,15 @@ def _response_text(response: NormalizedResponse) -> str:
 
 def _curl_reproduction(test_request: PreparedRequest) -> str:
     header_lines = [f"-H '{key}: {value}'" for key, value in redact_headers(test_request.headers).items()]
-    command = " \\\n  ".join([f"curl -i -X {test_request.method} '{test_request.url}'", *header_lines])
+    parts = [f"curl -i -X {test_request.method} '{test_request.url}'", *header_lines]
+    if test_request.json_body is not None:
+        # The body is part of the experiment (a GraphQL query document,
+        # a workflow transition); without it the reproduction cannot
+        # replay what was actually sent. Redacted like every artifact.
+        body = json.dumps(redact_json(test_request.json_body), sort_keys=True)
+        parts.append("-H 'Content-Type: application/json'")
+        parts.append(f"--data '{body}'")
+    command = " \\\n  ".join(parts)
     return (
         "# Header values are intentionally redacted. Substitute only credentials you are authorized to use.\n"
         f"{command}\n"

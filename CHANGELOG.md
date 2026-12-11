@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.0.0] — 2026-12-11
+
+V7: additional API protocols.
+
+- GraphQL surface discovery by introspection — live (`--graphql-path`) or from a researcher-supplied introspection JSON file (`--graphql-introspection-file`) when the target disables introspection; every root operation inventoried with kind, arguments, return type, and privileged-name signals, and a schema-less introspection result reported as an unexamined surface, never as safe
+- Read-only object-access query replay: query fields taking exactly one required ID-like argument are replayed across every ordered owner/actor session pair with known resources and a schema-derived selection set, judged on the returned `data` payload plus ownership evidence — an HTTP 200 with a null field and errors is a denial, not a leak — and reported as `BOLA` with protocol evidence, so invariants and chains judge them alongside REST findings
+- Mutations and subscriptions are inventoried and never sent; the safety governor gates GraphQL on operation kind, not the HTTP POST transport, and the endpoint is always a path on the target host
+- gRPC reflection/descriptor discovery (`--grpc-descriptor-file`): `FileDescriptorSet`/`FileDescriptorProto` JSON and reflection service lists inventoried into the same operation model (method kinds, input/output types, ID-like input fields, privileged signals) — discovery only, since APEX bundles no gRPC transport; methods are never invoked and no gRPC authorization coverage is claimed
+- Protocol report in text/JSON scan output and persisted per surface in SQLite; evidence curl reproductions now include the redacted request body
+- Fixture API and examples extended with a GraphQL surface (vulnerable + ownership-enforced object queries, a mutation that must never be sent) and example introspection/descriptor files
+
 ## [6.0.0] — 2026-12-10
 
 V6: cross-finding attack-chain composition.

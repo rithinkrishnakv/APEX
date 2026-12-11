@@ -1,0 +1,54 @@
+{
+  "file": [
+    {
+      "name": "orders.proto",
+      "package": "apex.example.orders.v1",
+      "messageType": [
+        {
+          "name": "GetOrderRequest",
+          "field": [
+            {"name": "order_id", "number": 1, "label": "LABEL_OPTIONAL", "type": "TYPE_STRING"}
+          ]
+        },
+        {
+          "name": "Order",
+          "field": [
+            {"name": "id", "number": 1, "label": "LABEL_OPTIONAL", "type": "TYPE_STRING"},
+            {"name": "user_id", "number": 2, "label": "LABEL_OPTIONAL", "type": "TYPE_STRING"}
+          ]
+        },
+        {
+          "name": "ListOrdersRequest",
+          "field": []
+        },
+        {
+          "name": "AdminExportRequest",
+          "field": []
+        }
+      ],
+      "service": [
+        {
+          "name": "OrderService",
+          "method": [
+            {
+              "name": "GetOrder",
+              "inputType": ".apex.example.orders.v1.GetOrderRequest",
+              "outputType": ".apex.example.orders.v1.Order"
+            },
+            {
+              "name": "WatchOrders",
+              "inputType": ".apex.example.orders.v1.ListOrdersRequest",
+              "outputType": ".apex.example.orders.v1.Order",
+              "serverStreaming": true
+            },
+            {
+              "name": "AdminExport",
+              "inputType": ".apex.example.orders.v1.AdminExportRequest",
+              "outputType": ".apex.example.orders.v1.Order"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

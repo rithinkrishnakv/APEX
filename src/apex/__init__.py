@@ -1,4 +1,4 @@
 # src/apex/__init__.py
-"""Apex: deterministic active API security research engine (V6)."""
+"""Apex: deterministic active API security research engine (V7)."""
 
-__version__ = "6.0.0"
+__version__ = "7.0.0"

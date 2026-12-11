@@ -270,3 +270,47 @@ def classify_tenant_isolation(
         FindingState.FALSE_POSITIVE,
         "response tenant fields name only the actor's own tenant",
     )
+
+
+def classify_graphql_access(
+    *,
+    owner_accessed: bool,
+    actor_accessed: list[bool],
+    ownership: OwnershipEvidenceModel,
+    body_accessed: bool,
+) -> tuple[FindingState, str]:
+    """Classify a GraphQL object-access replay (V7).
+
+    The BOLA standard, restated for GraphQL evidence: access means the
+    response actually delivered the field's ``data`` payload — an HTTP
+    200 carrying ``data: {field: null}`` and an ``errors`` array is a
+    denial, and a status code alone never confirms anything.
+    Confirmation still requires reproducible actor access plus
+    high-confidence ownership evidence tying the object to the owner
+    session.
+    """
+    if not owner_accessed:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "owner-session GraphQL query did not return the field's data payload",
+        )
+    successes = sum(actor_accessed)
+    if not body_accessed or successes == 0:
+        return (
+            FindingState.FALSE_POSITIVE,
+            "test session was denied or received no data payload for the field",
+        )
+    if ownership.confidence == "high" and ownership.matches_session:
+        if successes == len(actor_accessed):
+            return (
+                FindingState.CONFIRMED,
+                "cross-session GraphQL access was reproducible and ownership is established",
+            )
+        return (
+            FindingState.LIKELY,
+            "cross-session GraphQL access observed but was not reproducible on every replay",
+        )
+    return (
+        FindingState.UNPROVEN,
+        "cross-session GraphQL access observed, but resource ownership is not established",
+    )

@@ -120,6 +120,18 @@ class ScanConfig(BaseModel):
     # replace the built-in pattern set for a scan.
     chains_enabled: bool = True
     chain_patterns_file: str | None = None
+    # V7 additional API protocols. GraphQL testing is opt-in by naming
+    # the endpoint path on the target host (``graphql_path``); the
+    # schema then comes from live introspection, or from
+    # ``graphql_introspection_file`` when the target disables
+    # introspection. Only read-only object-access query fields are
+    # executed — mutations and subscriptions are inventoried, never
+    # sent. ``grpc_descriptor_file`` inventories a gRPC surface from a
+    # reflection/descriptor artifact; APEX bundles no gRPC transport,
+    # so those methods are discovery only.
+    graphql_path: str | None = None
+    graphql_introspection_file: str | None = None
+    grpc_descriptor_file: str | None = None
     sensitive_fields: list[str] = Field(
         default_factory=lambda: [
             "email",

@@ -60,6 +60,21 @@ class WorkflowEvidenceModel(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class ProtocolEvidenceModel(BaseModel):
+    """Which protocol surface a finding was collected on (V7).
+
+    REST findings leave this at the defaults. A GraphQL finding names
+    the operation and its kind so the evidence stands on its own: the
+    transport method alone (POST) would say nothing about the
+    read-only query that was actually sent.
+    """
+
+    protocol: str = "rest"
+    operation: str = ""
+    operation_kind: str = ""
+    notes: list[str] = Field(default_factory=list)
+
+
 class Finding(BaseModel):
     finding_id: str
     type: FindingType = FindingType.BOLA
@@ -78,6 +93,7 @@ class Finding(BaseModel):
     ownership: OwnershipEvidenceModel = Field(default_factory=OwnershipEvidenceModel)
     tenant: TenantEvidenceModel = Field(default_factory=TenantEvidenceModel)
     workflow: WorkflowEvidenceModel = Field(default_factory=WorkflowEvidenceModel)
+    protocol: ProtocolEvidenceModel = Field(default_factory=ProtocolEvidenceModel)
     evidence_dir: str | None = None
     reason: str = ""
 

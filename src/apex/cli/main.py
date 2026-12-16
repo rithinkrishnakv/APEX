@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from apex import __version__
+from apex.cli.ui import STATE_MEANING, Spinner, Style, color_enabled, pretty_enabled
 from apex.config.settings import ScanConfig
 from apex.discovery.surface import discover_surface
 from apex.engine import ApexEngine, load_openapi_file
@@ -21,6 +22,47 @@ from apex.regression.diffing import (
 from apex.sessions.manager import SessionManager
 from apex.storage.database import ScanDatabase
 from apex.util.fs import safe_name
+
+EXAMPLES = r"""examples:
+  apex scan --spec examples/openapi.json \
+      --session examples/session-a.json --session examples/session-b.json
+  apex discover --spec examples/openapi.json
+  apex findings --database apex.db
+  apex diff baseline-old.json baseline-new.json
+  apex scan ... --format json      # machine-readable, for CI
+  apex scan ... --plain            # no banner/colour (also: NO_COLOR=1)
+"""
+
+
+def _add_ui_arguments(parser: argparse.ArgumentParser) -> None:
+    """PwnPal-style display flags; defaults keep old plain output."""
+    parser.add_argument("--plain", action="store_true",
+                        help="plain text output: no banner, cards or colour")
+    parser.add_argument("--json", action="store_true", dest="json_output",
+                        help="machine-readable JSON (alias of --format json)")
+    parser.add_argument("--no-color", action="store_true",
+                        help="disable ANSI colour (NO_COLOR env also works)")
+    parser.add_argument("--color", choices=("auto", "always", "never"),
+                        default="auto",
+                        help="colour mode; 'always' forces the pretty UI")
+    parser.add_argument("--no-banner", action="store_true",
+                        help="skip the APEX logo banner")
+
+
+def _ui(args: argparse.Namespace, *, json_mode: bool = False) -> tuple[Style, bool]:
+    plain = getattr(args, "plain", False)
+    color = getattr(args, "color", "auto")
+    pretty = pretty_enabled(plain=plain, json_mode=json_mode, color=color)
+    style = Style(color_enabled(plain=plain,
+                                no_color=getattr(args, "no_color", False),
+                                color=color) and pretty)
+    return style, pretty
+
+
+def _show_banner(args: argparse.Namespace, style: Style, pretty: bool) -> None:
+    if pretty and not getattr(args, "no_banner", False):
+        print(style.banner())
+        print()
 
 
 def _config_from_args(args: argparse.Namespace) -> ScanConfig:
@@ -40,6 +82,7 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
 
 
 def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_ui_arguments(parser)
     parser.add_argument("--spec", required=True, help="OpenAPI 3.x JSON specification")
     parser.add_argument("--session", action="append", required=True, help="session JSON; pass twice")
     parser.add_argument("--format", choices=("text", "json", "sarif"), default="text")
@@ -116,24 +159,33 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="apex", description="Authorized, deterministic API authorization testing."
+        prog="apex",
+        description="APEX — authorized, deterministic API authorization testing. "
+        "Evidence-first: a finding is CONFIRMED only with reproducible "
+        "cross-session access and ownership evidence.",
+        epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    _add_ui_arguments(parser)
     parser.add_argument("--version", action="version", version=f"apex {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     _add_scan_arguments(subs.add_parser("scan", help="run a cross-session BOLA scan"))
     _add_scan_arguments(subs.add_parser("test", help="alias of scan"))
     discover = subs.add_parser("discover", help="inspect OpenAPI attack-surface candidates")
+    _add_ui_arguments(discover)
     discover.add_argument("--spec", required=True)
     discover.add_argument("--format", choices=("text", "json"), default="text")
     findings = subs.add_parser("findings", help="list persisted findings")
+    _add_ui_arguments(findings)
     findings.add_argument("--database", default="apex.db")
     findings.add_argument("--format", choices=("text", "json"), default="text")
     findings.add_argument("--scan-id", type=int, default=None,
                           help="only findings from this scan (default: all scans)")
     evidence = subs.add_parser("evidence", help="show evidence for a finding")
+    _add_ui_arguments(evidence)
     evidence.add_argument("finding_id")
     evidence.add_argument("--output-dir", default="evidence")
     diff_parser = subs.add_parser("diff", help="diff two baselines or scan JSON files")
+    _add_ui_arguments(diff_parser)
     diff_parser.add_argument("old")
     diff_parser.add_argument("new")
     diff_parser.add_argument("--format", choices=("text", "json"), default="text")
@@ -181,14 +233,131 @@ def _sarif(summary: dict) -> dict:
     }
 
 
+def _counts(findings: list[dict]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for f in findings:
+        out[f["state"]] = out.get(f["state"], 0) + 1
+    return out
+
+
+def _render_scan_pretty(style: Style, result: object, summary: dict,
+                        regression: RegressionDiff | None) -> None:
+    """Readable scan report: verdict first, then aligned detail."""
+    findings = summary["findings"]
+    counts = _counts(findings)
+    confirmed = counts.get("CONFIRMED", 0)
+    if confirmed:
+        verdict = style.error(
+            f"{confirmed} confirmed authorization "
+            f"{'finding' if confirmed == 1 else 'findings'} — act on these first")
+    elif findings:
+        verdict = style.warn(
+            f"No confirmed findings. {len(findings)} weaker signal(s) "
+            "to validate by hand.")
+    else:
+        verdict = style.success(
+            "No cross-session authorization findings. "
+            "Tested boundaries held.")
+    body = [verdict, ""]
+    rows = [
+        ("Endpoints tested", summary["endpoints"]),
+        ("Read-only candidates", summary["candidates"]),
+        ("Function candidates", summary["function_candidates"]),
+        ("Cross-tenant experiments", summary["tenant_candidates"]),
+        ("Workflow plans", summary["workflow_candidates"]),
+        ("Requests made", summary["requests_made"]),
+        ("Findings", len(findings)),
+    ]
+    body += [style.kv(k, v) for k, v in rows]
+    for state in ("CONFIRMED", "LIKELY", "UNPROVEN", "FALSE_POSITIVE"):
+        if counts.get(state):
+            body.append(style.kv(
+                f"  {state}", f"{counts[state]}  — {STATE_MEANING[state]}"))
+    print(style.card("Scan summary", body))
+    print()
+    if findings:
+        print(style.heading(f"Findings ({len(findings)})"))
+        print()
+        table_rows = [[style.badge(f["state"]), f["type"],
+                       f"{f['method']} {f['endpoint']}",
+                       f"{f['owner_session']} → {f['test_session']}"]
+                      for f in findings]
+        print(style.table(["STATE", "TYPE", "ENDPOINT", "OWNER → ACTOR"],
+                          table_rows))
+        print()
+        for f in findings:
+            if f.get("reason"):
+                print(f"  {style.badge(f['state'])} {f['type']} "
+                      f"{f['method']} {f['endpoint']}")
+                print(style.dim(f"      why: {f['reason']}"))
+            if f.get("evidence_dir"):
+                print(style.dim(f"      evidence: {f['evidence_dir']}"))
+        print()
+    sections: list[tuple[str, list[str]]] = []
+    if result.workflow_plans:  # type: ignore[attr-defined]
+        sections.append(("Workflow plans",
+                         [p.describe() for p in result.workflow_plans]))  # type: ignore[attr-defined]
+    if result.invariant_report is not None:  # type: ignore[attr-defined]
+        lines = list(result.invariant_report.summary_lines())  # type: ignore[attr-defined]
+        for ev in result.invariant_report.violated:  # type: ignore[attr-defined]
+            for v in ev.violations:
+                lines.append(f"{v.finding_id}: {v.summary}")
+                if v.sensitivity_note:
+                    lines.append(f"note: {v.sensitivity_note}")
+        sections.append(("Authorization invariants", lines))
+    if result.chain_report is not None:  # type: ignore[attr-defined]
+        lines = []
+        if not result.chain_report.chains:  # type: ignore[attr-defined]
+            lines.append("No findings composed into chains.")
+        for chain in result.chain_report.chains:  # type: ignore[attr-defined]
+            lines += [chain.summary_line(), chain.summary]
+            lines += [f"link: {st.link}" for st in chain.steps if st.link]
+            lines.append(f"note: {chain.caveat}")
+        lines += [f"note: {n}" for n in result.chain_report.notes]  # type: ignore[attr-defined]
+        sections.append(("Attack chains", lines))
+    if result.token_report is not None:  # type: ignore[attr-defined]
+        sections.append(("Token / session checks",
+                         list(result.token_report.summary_lines())))  # type: ignore[attr-defined]
+    if result.protocol_report is not None:  # type: ignore[attr-defined]
+        sections.append(("Protocol surfaces",
+                         list(result.protocol_report.summary_lines())))  # type: ignore[attr-defined]
+    if regression is not None:
+        sections.append(("Authorization regression diff",
+                         list(regression.summary_lines())))
+    for title, lines in sections:
+        print(style.card(title, lines or ["—"]))
+        print()
+    for leftover in result.leftover_resources:  # type: ignore[attr-defined]
+        print(style.error(
+            f"LEFTOVER: {leftover.kind}={leftover.value} created by "
+            f"{leftover.owner_session} could not be verified deleted — "
+            "remove it manually"))
+    for warning in result.warnings:  # type: ignore[attr-defined]
+        print(style.warn(warning))
+    if result.leftover_resources or result.warnings:  # type: ignore[attr-defined]
+        print()
+    print(style.dim("Next: review evidence per finding before reporting. "
+                    "CONFIRMED = proven; LIKELY = validate by hand."))
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if getattr(args, "json_output", False) and getattr(args, "format", None) == "text":
+        args.format = "json"
+    json_mode = getattr(args, "format", None) in ("json", "sarif")
+    style, pretty = _ui(args, json_mode=json_mode)
     try:
         if args.command == "diff":
             diff_result = diff_baselines(load_baseline(args.old), load_baseline(args.new))
             if args.format == "json":
                 _emit({**diff_result.model_dump(mode="json"),
                        "has_regression": diff_result.has_regression}, "json")
+            elif pretty:
+                _show_banner(args, style, pretty)
+                verdict = (style.error("Regression: new or worsened findings.")
+                           if diff_result.has_regression else
+                           style.success("No regression against the baseline."))
+                print(style.card("Authorization regression diff",
+                                 [verdict, "", *diff_result.summary_lines()]))
             else:
                 for line in diff_result.summary_lines():
                     print(line)
@@ -199,6 +368,17 @@ def main(argv: list[str] | None = None) -> int:
             data = [candidate.model_dump(mode="json") for candidate in candidates]
             if args.format == "json":
                 _emit(data, "json")
+            elif pretty:
+                _show_banner(args, style, pretty)
+                print(style.heading(
+                    f"Attack-surface candidates ({len(candidates)})"))
+                print(style.dim("Higher score = stronger authorization "
+                                "signal in the spec."))
+                print()
+                print(style.table(
+                    ["SCORE", "METHOD", "PATH", "WHY"],
+                    [[str(i.score), i.endpoint.method, i.endpoint.path,
+                      "; ".join(i.reasons)] for i in candidates]))
             else:
                 for item in candidates:
                     print(f"{item.score:2d} {item.endpoint.method:6s} {item.endpoint.path} :: {'; '.join(item.reasons)}")
@@ -211,6 +391,19 @@ def main(argv: list[str] | None = None) -> int:
                 db.close()
             if args.format == "json":
                 _emit(data, "json")
+            elif pretty:
+                _show_banner(args, style, pretty)
+                if not data:
+                    print(style.success("No persisted findings."))
+                else:
+                    print(style.heading(f"Findings ({len(data)})"))
+                    print()
+                    print(style.table(
+                        ["STATE", "TYPE", "ENDPOINT", "OWNER → ACTOR"],
+                        [[style.badge(f["state"]), f["type"],
+                          f"{f['method']} {f['endpoint']}",
+                          f"{f['owner_session']} → {f['test_session']}"]
+                         for f in data]))
             else:
                 for finding in data:
                     print(f"[{finding['state']}] {finding['type']} {finding['method']} {finding['endpoint']}")
@@ -220,14 +413,23 @@ def main(argv: list[str] | None = None) -> int:
             metadata = folder / "metadata.json"
             if not metadata.is_file():
                 raise FileNotFoundError(f"evidence not found: {folder}")
-            print(metadata.read_text(encoding="utf-8"))
+            text = metadata.read_text(encoding="utf-8")
+            if pretty:
+                _show_banner(args, style, pretty)
+                print(style.card(f"Evidence — {args.finding_id}",
+                                 text.splitlines()))
+            else:
+                print(text)
             return 0
 
         if args.fail_on_regression and not args.baseline:
             raise ValueError("--fail-on-regression requires --baseline")
         manager = SessionManager()
         sessions = [manager.load_file(path) for path in args.session]
-        result = ApexEngine(_config_from_args(args)).scan(load_openapi_file(args.spec), sessions)
+        _show_banner(args, style, pretty)
+        with Spinner("scanning — replaying across sessions", enabled=pretty):
+            result = ApexEngine(_config_from_args(args)).scan(
+                load_openapi_file(args.spec), sessions)
         summary = {
             "endpoints": len(result.endpoints), "candidates": result.candidates,
             "function_candidates": result.function_candidates,
@@ -277,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
             _emit(_sarif(summary), "json")
         elif args.format == "json":
             _emit(summary, "json")
+        elif pretty:
+            _render_scan_pretty(style, result, summary, regression)
         else:
             print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates; {result.tenant_candidates} cross-tenant experiments; {result.workflow_candidates} workflow plans")
             if result.workflow_plans:
@@ -332,7 +536,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 1 if any(finding.state.value == "CONFIRMED" for finding in result.findings) else 0
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"apex: {exc}", file=sys.stderr)
+        hint = ""
+        if isinstance(exc, FileNotFoundError):
+            hint = "\n  hint: check the file path exists, then re-run. " \
+                   "See `apex --help` for examples."
+        elif isinstance(exc, json.JSONDecodeError):
+            hint = "\n  hint: that file is not valid JSON — check for " \
+                   "trailing commas or comments."
+        if pretty:
+            print(style.error(str(exc)) + style.dim(hint), file=sys.stderr)
+        else:
+            print(f"apex: {exc}{hint}", file=sys.stderr)
         return 2
 
 

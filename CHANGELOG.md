@@ -1,5 +1,23 @@
 # Changelog
 
+## [10.2.0] — 2026-12-16
+
+CLI redesign (PwnPal-style, APEX's own logo), readability first.
+
+- Half-block truecolor banner generated offline from the APEX hexagon
+  emblem (`assets/apex-logo.png`); zero new dependencies, pure ANSI
+- Verdict-first scan report: plain-language summary card with aligned
+  counts and state meanings, findings table
+  (state · type · endpoint · owner → actor), "why" + evidence per
+  finding, section cards for invariants/chains/token/protocol/diff
+- `discover`/`findings`/`diff`/`evidence` get the same cards/tables
+- Display flags on every command: `--plain`, `--json`,
+  `--no-color`/`NO_COLOR`, `--color always|never`, `--no-banner`;
+  spinner on stderr, TTY only
+- Non-TTY, `--plain`, JSON and SARIF output are byte-for-byte the
+  previous formats; scan behaviour and exit codes unchanged
+- Friendly errors with hints; examples in `apex --help`
+
 ## [10.1.0] — 2026-12-16
 
 Enterprise hardening pass.

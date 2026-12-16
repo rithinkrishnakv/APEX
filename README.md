@@ -66,6 +66,23 @@ apex scan --spec examples/openapi.json \
 
 Expected: 2 `BOLA`, 4 `TENANT_ISOLATION`, 2 `BFLA`, and 2 `ROLE_BOUNDARY` findings, an invariant report with three rules `VIOLATED`, and 6 composed attack chains — and no findings on the ownership-enforced `/api/secure/...` routes. Add `--enable-mutation` for the workflow pass (12 `WORKFLOW_MUTATION` and 4 `BOPLA` findings, every created resource verified deleted) or `--graphql-path /graphql` for the GraphQL surface (4 additional `BOLA` findings; the enforced `secureOrder` field correctly reads as a denial).
 
+### Terminal UI
+
+On a terminal, APEX shows its logo banner, a plain-language verdict
+first ("10 confirmed authorization findings — act on these first"),
+an aligned scan-summary card, and a findings table
+(state · type · endpoint · owner → actor) with a "why" and evidence
+path per finding. Pipes and CI keep the exact plain output.
+
+<p align="center">
+  <img src="./assets/cli.png" alt="APEX CLI — logo banner, scan summary card, findings table" width="100%">
+</p>
+
+Display flags on every command: `--plain` (no banner/cards/colour),
+`--json` (alias of `--format json`), `--no-color` (or `NO_COLOR=1`),
+`--color always|never`, `--no-banner`. The scan spinner writes to
+stderr only, and only on a real terminal.
+
 For CI, `--format json` emits machine-readable output and `--format sarif` emits SARIF 2.1.0 for code-scanning ingestion; a scan exits `1` on a confirmed finding, `0` otherwise, and `2` on input/configuration errors. See [docs/ENTERPRISE.md](./docs/ENTERPRISE.md) for the safety contract, CI gating, and evidence handling.
 
 ## Session format

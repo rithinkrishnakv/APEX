@@ -60,6 +60,11 @@ DEFAULT_INVARIANT_RULES: list[InvariantRule] = [
         description="Only a resource's owner session may change a resource's state.",
         finding_types=[FindingType.WORKFLOW_MUTATION, FindingType.BOPLA],
     ),
+    InvariantRule(
+        name="credential-integrity",
+        description="Only a valid, expected credential may resolve to a session identity.",
+        finding_types=[FindingType.TOKEN_CONFUSION],
+    ),
 ]
 
 

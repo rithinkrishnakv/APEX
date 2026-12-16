@@ -26,6 +26,7 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         graphql_path=args.graphql_path,
         graphql_introspection_file=args.graphql_introspection_file,
         grpc_descriptor_file=args.grpc_descriptor_file,
+        token_checks_enabled=args.enable_token_checks,
     )
 
 
@@ -81,6 +82,12 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
         help="JSON file holding a saved GraphQL introspection result, used instead "
         "of live introspection when the target disables it (endpoint defaults to "
         "/graphql unless --graphql-path names another)",
+    )
+    parser.add_argument(
+        "--enable-token-checks", action="store_true",
+        help="opt in to V9 token/session confusion checks using only the "
+        "supplied sessions (expired/mismatched as supplied, mixed own "
+        "credentials, unauthenticated control); tokens are never forged",
     )
     parser.add_argument(
         "--grpc-descriptor-file", default=None,
@@ -176,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
             "protocol_candidates": result.protocol_candidates,
+            "token_report": (
+                result.token_report.model_dump(mode="json")
+                if result.token_report is not None else None
+            ),
             "protocol_report": (
                 result.protocol_report.model_dump(mode="json")
                 if result.protocol_report is not None
@@ -215,6 +226,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    note: {chain.caveat}")
                 for note in result.chain_report.notes:
                     print(f"    note: {note}")
+            if result.token_report is not None:
+                print("[+] Token/session checks:")
+                for line in result.token_report.summary_lines():
+                    print(f"    {line}")
             if result.protocol_report is not None:
                 print("[+] Protocol surfaces:")
                 for line in result.protocol_report.summary_lines():

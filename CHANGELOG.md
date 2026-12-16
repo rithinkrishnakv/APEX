@@ -1,5 +1,15 @@
 # Changelog
 
+## [9.0.0] — 2026-12-16
+
+V9: token & session confusion checks.
+
+- Opt-in (`--enable-token-checks`), supplied sessions only, read-only GET identity probes; APEX never forges, modifies, signs, or brute-forces tokens
+- Credential inventory per session (mechanisms, header/cookie names, SHA-256 fingerprint, unverified JWT iss/aud/exp/subject) — credential values never enter findings, reports, or evidence
+- Experiments: unauthenticated control, expired token as supplied, issuer/audience mismatch against researcher-declared `identity.expected_issuer`/`expected_audience`, subject mismatch, and mixed own header/cookie credentials (credential-precedence ambiguity)
+- Confirmation only against a declared expectation with reproducible identity resolution; mixed-credential precedence is `LIKELY` evidence for human judgement
+- Token report in text/JSON output and SQLite; fixture profile routes (cookie-overrides-header + unchecked JWT vs enforced header-only exp/aud)
+
 ## [8.0.0] — 2026-12-16
 
 V8: BOPLA / mass-assignment (property-level authorization).

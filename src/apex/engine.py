@@ -36,6 +36,7 @@ from apex.models.findings import (
     PropertyEvidenceModel,
     ProtocolEvidenceModel,
     TenantEvidenceModel,
+    TokenEvidenceModel,
     WorkflowEvidenceModel,
 )
 from apex.mutation.engine import auth_context_mutation, fill_path, transition_value
@@ -62,11 +63,13 @@ from apex.safety.governor import (
     is_mutation_endpoint_allowed,
 )
 from apex.storage.database import ScanDatabase
+from apex.tokens.inventory import TokenExperiment, TokenReport, inventory_session
 from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
 from apex.verification.bopla import verify_bopla, verify_property_exposure
 from apex.verification.graphql import verify_graphql_access
 from apex.verification.tenant import verify_tenant_isolation
+from apex.verification.token import verify_token_confusion
 from apex.verification.workflow import verify_workflow_mutation
 
 
@@ -88,6 +91,7 @@ class ScanResult:
     chain_report: ChainReport | None = None
     protocol_candidates: int = 0
     protocol_report: ProtocolReport | None = None
+    token_report: TokenReport | None = None
 
 
 def load_openapi_file(path: str | Path) -> dict[str, Any]:
@@ -294,6 +298,9 @@ class ApexEngine:
             finding_number = self._property_tests(
                 endpoints, sessions, client, store, result, finding_number
             )
+            finding_number = self._token_tests(
+                endpoints, sessions, client, store, result, finding_number
+            )
             finding_number = self._protocol_tests(
                 sessions, client, store, result, finding_number
             )
@@ -329,6 +336,8 @@ class ApexEngine:
                 database.record_chain_report(scan_id, result.chain_report)
             if result.protocol_report is not None:
                 database.record_protocol_report(scan_id, result.protocol_report)
+            if result.token_report is not None:
+                database.record_token_report(scan_id, result.token_report)
         finally:
             database.close()
         return result
@@ -1137,6 +1146,159 @@ class ApexEngine:
                     {"property_field": cand.field, "mode": cand.mode,
                      "basis": cand.basis, "cleanup_status": cleanup_status}))
                 result.findings.append(finding)
+        except BudgetExceeded as exc:
+            result.warnings.append(str(exc))
+        return finding_number
+
+
+    def _token_tests(self, endpoints, sessions, client, store, result, finding_number):
+        """V9 token/session confusion with supplied sessions only.
+
+        Read-only identity probes (GET, no path parameters). APEX never
+        forges or modifies a token: experiments replay the researcher's
+        own credentials — expired/mismatched as supplied, mixed across
+        their own sessions, or omitted as a control — and judge which
+        identity the response resolves to.
+        """
+        if not self.config.token_checks_enabled:
+            return finding_number
+        inventories = [inventory_session(s) for s in sessions]
+        report = TokenReport(inventories=inventories, notes=[
+            "supplied sessions only; no token was forged, modified, or signed",
+            "JWT claims are unverified evidence; acceptance is judged live",
+        ])
+        result.token_report = report
+        probes = [ep for ep in endpoints
+                  if ep.method.upper() == "GET" and not ep.path_parameters()
+                  and is_allowed(ep, self.config)][:5]
+        inv_by_name = {i.session: i for i in inventories}
+        seen: set[tuple[str, str, str, str]] = set()
+
+        def resolved(resp):
+            if not 200 <= resp.status < 300:
+                return None, None
+            ownership = analyze_ownership(resp.json_body, self.config.identity_fields, sessions)
+            return ownership.matches_session, ownership
+
+        def emit(experiment, ep, actor_name, owner_name, orig_req, orig_resp,
+                 test_req, test_resp, statuses, ownership):
+            nonlocal finding_number
+            key = (experiment, ep.path, actor_name, owner_name)
+            if key in seen:
+                return
+            seen.add(key)
+            reproducible = len(statuses) > 1 and all(200 <= s < 300 for s in statuses)
+            state, reason = verify_token_confusion(
+                experiment=experiment, accepted=True, reproducible=reproducible,
+                declared_expectation=True)
+            if state.value == "FALSE_POSITIVE":
+                return
+            inv = inv_by_name.get(actor_name) or inv_by_name.get(owner_name)
+            finding_number += 1
+            finding = Finding(
+                finding_id=f"FINDING-{finding_number:04d}",
+                type=FindingType.TOKEN_CONFUSION, state=state,
+                endpoint=ep.path, method="GET", resource_kind="session",
+                resource_value=owner_name, owner_session=owner_name,
+                test_session=actor_name,
+                expected="Only a valid, expected credential resolves to the identity",
+                observed=f"{experiment} resolved to session '{owner_name}'",
+                reproduction_success=sum(200 <= s < 300 for s in statuses),
+                reproduction_total=len(statuses), ownership=ownership,
+                token=TokenEvidenceModel(
+                    experiment=experiment,
+                    mechanisms=inv.mechanisms if inv else [],
+                    fingerprint=inv.fingerprint if inv else "",
+                    issuer=inv.issuer if inv else None,
+                    audience=inv.audience if inv else None,
+                    expires_at=inv.expires_at if inv else None,
+                    resolved_session=owner_name,
+                    notes=["credential values are never recorded; fingerprint only"]),
+                reason=reason)
+            finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+            finding.evidence_dir = str(store.write(
+                finding, orig_req, test_req, orig_resp, test_resp,
+                [MutationRecord(kind="auth-context", location="session",
+                                field="authentication", before=actor_name,
+                                after=owner_name, note=experiment)],
+                {"experiment": experiment}))
+            result.findings.append(finding)
+
+        try:
+            for ep in probes:
+                baselines = {}
+                for session in sessions:
+                    req = _request_for(session, ep)
+                    resp = client.request(req.method, req.url, req.headers)
+                    name, ownership = resolved(resp)
+                    baselines[session.name] = (req, resp, name, ownership)
+                usable = [n for n, (_, _, name, _) in baselines.items() if name == n]
+                if not usable:
+                    continue
+                # Unauthenticated control.
+                anon_req = PreparedRequest(method="GET",
+                    url=sessions[0].base_url.rstrip("/") + ep.path, headers={})
+                anon_resp = client.request("GET", anon_req.url, {})
+                anon_name, anon_own = resolved(anon_resp)
+                report.experiments.append(TokenExperiment(
+                    name="unauthenticated-identity", endpoint=ep.path,
+                    session="unauthenticated",
+                    outcome="confusion" if anon_name else "held",
+                    resolved_session=anon_name))
+                if anon_name and anon_own is not None:
+                    req, resp, _, _ = baselines[anon_name]
+                    emit("unauthenticated-identity", ep, "unauthenticated", anon_name,
+                         req, resp, anon_req, anon_resp,
+                         [anon_resp.status] * self.config.repeats, anon_own)
+                for session in sessions:
+                    inv = inv_by_name[session.name]
+                    req, resp, name, ownership = baselines[session.name]
+                    checks: list[str] = []
+                    if inv.expired:
+                        checks.append("expired-token")
+                    if (session.identity.expected_issuer and inv.issuer
+                            and inv.issuer != session.identity.expected_issuer):
+                        checks.append("issuer-mismatch")
+                    if (session.identity.expected_audience and inv.audience
+                            and session.identity.expected_audience not in inv.audience.split(",")):
+                        checks.append("audience-mismatch")
+                    if inv.subject_matches_identity is False and name not in (None, session.name):
+                        checks.append("subject-mismatch")
+                    for check in checks:
+                        accepted = name is not None
+                        report.experiments.append(TokenExperiment(
+                            name=check, endpoint=ep.path, session=session.name,
+                            outcome="confusion" if accepted else "held",
+                            resolved_session=name))
+                        if accepted and ownership is not None:
+                            emit(check, ep, session.name, name, req, resp, req, resp,
+                                 [resp.status] * self.config.repeats, ownership)
+                # Mixed own credentials: actor header + owner cookie.
+                for actor in sessions:
+                    for owner in sessions:
+                        if actor.name == owner.name or not owner.cookies or not actor.headers:
+                            continue
+                        headers = {k: v for k, v in actor.headers.items()
+                                   if k.lower() != "cookie"}
+                        headers["Cookie"] = "; ".join(
+                            f"{k}={v}" for k, v in owner.cookies.items())
+                        mixed_req = PreparedRequest(
+                            method="GET",
+                            url=actor.base_url.rstrip("/") + ep.path, headers=headers)
+                        mixed_resp = client.request("GET", mixed_req.url, headers)
+                        name, ownership = resolved(mixed_resp)
+                        confusion = name == owner.name
+                        report.experiments.append(TokenExperiment(
+                            name="mixed-credentials", endpoint=ep.path,
+                            session=actor.name,
+                            outcome="confusion" if confusion else "held",
+                            resolved_session=name,
+                            notes=[f"header session={actor.name} cookie session={owner.name}"]))
+                        if confusion and ownership is not None:
+                            req, resp, _, _ = baselines[owner.name]
+                            emit("mixed-credentials", ep, actor.name, owner.name,
+                                 req, resp, mixed_req, mixed_resp,
+                                 [mixed_resp.status], ownership)
         except BudgetExceeded as exc:
             result.warnings.append(str(exc))
         return finding_number

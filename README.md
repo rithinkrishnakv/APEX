@@ -22,6 +22,7 @@ It investigates broken object-level authorization (BOLA/IDOR), broken function-l
 - **Workflow mutation (opt-in)** — guarded create → verify → transition → cleanup cycles, only on resources the scan itself created, with verified cleanup. Off by default; `--mutation-dry-run` plans without sending.
 - **Authorization invariants** — declarative rules (owner-only access, role ceilings, tenant containment) evaluated over collected findings, with a per-rule `VIOLATED` / `INCONCLUSIVE` / `HOLDS` verdict.
 - **BOPLA / mass assignment (opt-in, with `--enable-mutation`)** — protected properties (identity, role, tenant, verification, money) that are `readOnly`, absent from the write schema, or session-derived are submitted on self-created resources only; confirmation requires the owner's verification read to show the value applied, and every resource is deleted and verified gone. Credential-like fields in representations are reported as exposure evidence, never confirmed from presence alone.
+- **Token & session confusion (opt-in `--enable-token-checks`)** — supplied sessions only, read-only identity probes: expired or issuer/audience-mismatched tokens as supplied, mixed own header/cookie credentials, and an unauthenticated control. Tokens are never forged, modified, or signed; findings record fingerprints and unverified claims, never credential values.
 - **Attack chains** — findings composed into one-actor escalation chains under declarative patterns, with reasoned combined severity. Research evidence for human validation, not proof of a single exploit path.
 
 ## Safety model
@@ -90,7 +91,7 @@ apex findings  List persisted scan findings from SQLite.
 apex evidence  Print a finding's metadata artifact.
 ```
 
-Key scan options: `--enable-mutation` / `--mutation-dry-run`, `--graphql-path`, `--graphql-introspection-file`, `--grpc-descriptor-file`, `--invariants-file` / `--no-invariants`, `--chains-file` / `--no-chains`, `--format json`, `--rate-limit`, `--max-requests`, `--output-dir`, `--database`.
+Key scan options: `--enable-mutation` / `--mutation-dry-run`, `--graphql-path`, `--graphql-introspection-file`, `--grpc-descriptor-file`, `--enable-token-checks`, `--invariants-file` / `--no-invariants`, `--chains-file` / `--no-chains`, `--format json`, `--rate-limit`, `--max-requests`, `--output-dir`, `--database`.
 
 ## Architecture
 
@@ -126,7 +127,7 @@ Integration tests run against the local fixture API and prove both directions: v
 | V6 | Cross-finding attack-chain composition | Done (6.0.0) |
 | V7 | Additional API protocols (GraphQL, gRPC inventory) | Done (7.0.0) |
 | V8 | BOPLA / mass-assignment tests | Done (8.0.0) |
-| V9 | Token & session confusion checks | Proposed |
+| V9 | Token & session confusion checks | Done (9.0.0) |
 | V10 | Authorization regression diffing across runs | Proposed |
 
 Per-version detail lives in [CHANGELOG.md](./CHANGELOG.md).

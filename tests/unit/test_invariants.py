@@ -38,7 +38,7 @@ def _finding(
 
 def test_default_rules_cover_all_finding_types():
     names = {rule.name for rule in DEFAULT_INVARIANT_RULES}
-    assert names == {"owner-only-read", "role-ceiling", "tenant-containment", "owner-only-write"}
+    assert names == {"owner-only-read", "role-ceiling", "tenant-containment", "owner-only-write", "credential-integrity"}
     covered = {t for rule in DEFAULT_INVARIANT_RULES for t in rule.finding_types}
     assert covered == set(FindingType)
     assert all(rule.minimum_state == FindingState.LIKELY for rule in DEFAULT_INVARIANT_RULES)
@@ -51,9 +51,11 @@ def test_each_finding_type_violates_exactly_its_rule():
         _finding("FINDING-0003", FindingType.ROLE_BOUNDARY, FindingState.LIKELY),
         _finding("FINDING-0004", FindingType.TENANT_ISOLATION, FindingState.CONFIRMED),
         _finding("FINDING-0005", FindingType.WORKFLOW_MUTATION, FindingState.CONFIRMED),
+        _finding("FINDING-0006", FindingType.BOPLA, FindingState.CONFIRMED),
+        _finding("FINDING-0007", FindingType.TOKEN_CONFUSION, FindingState.CONFIRMED),
     ]
     report = evaluate_invariants(findings)
-    assert len(report.violated) == 4
+    assert len(report.violated) == 5
     by_rule = {e.rule.name: e for e in report.evaluations}
     assert [v.finding_id for v in by_rule["owner-only-read"].violations] == ["FINDING-0001"]
     assert [v.finding_id for v in by_rule["role-ceiling"].violations] == [
@@ -61,17 +63,18 @@ def test_each_finding_type_violates_exactly_its_rule():
         "FINDING-0003",
     ]
     assert [v.finding_id for v in by_rule["tenant-containment"].violations] == ["FINDING-0004"]
-    assert [v.finding_id for v in by_rule["owner-only-write"].violations] == ["FINDING-0005"]
+    assert [v.finding_id for v in by_rule["owner-only-write"].violations] == ["FINDING-0005", "FINDING-0006"]
+    assert [v.finding_id for v in by_rule["credential-integrity"].violations] == ["FINDING-0007"]
     assert report.holds == []
     assert report.inconclusive == []
 
 
 def test_no_findings_holds_with_not_exercised_note():
     report = evaluate_invariants([])
-    assert len(report.evaluations) == 4
+    assert len(report.evaluations) == 5
     assert report.violated == []
     assert report.inconclusive == []
-    assert len(report.holds) == 4
+    assert len(report.holds) == 5
     assert all("not exercised" in " ".join(e.notes) for e in report.evaluations)
 
 
@@ -83,7 +86,7 @@ def test_unproven_finding_is_inconclusive_not_a_violation():
     assert owner.status == InvariantStatus.INCONCLUSIVE
     assert owner.violations == []
     assert owner.inconclusive_finding_ids == ["FINDING-0001"]
-    assert len(report.holds) == 3
+    assert len(report.holds) == 4
 
 
 def test_minimum_state_threshold_is_respected():
@@ -104,7 +107,7 @@ def test_false_positive_findings_never_violate():
     report = evaluate_invariants(findings)
     assert report.violated == []
     assert report.inconclusive == []
-    assert len(report.holds) == 4
+    assert len(report.holds) == 5
 
 
 def test_sensitivity_gate_flags_violations_without_sensitive_fields():
@@ -204,7 +207,7 @@ def test_invariant_report_is_persisted_with_the_scan(tmp_path):
         )
         db.record_invariant_report(scan_id, report)
         stored = db.list_invariant_reports(scan_id)
-        assert len(stored) == 4
+        assert len(stored) == 5
         by_rule = {e.rule.name: e for e in stored}
         assert by_rule["owner-only-read"].status == InvariantStatus.VIOLATED
         assert by_rule["role-ceiling"].status == InvariantStatus.HOLDS

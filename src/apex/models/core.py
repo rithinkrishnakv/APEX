@@ -31,6 +31,10 @@ class Identity(BaseModel):
     tenant_id: str | None = None
     account_id: str | None = None
     role: str | None = None
+    # V9: researcher-declared token expectations. A supplied token whose
+    # iss/aud differs and is still accepted is confusion evidence.
+    expected_issuer: str | None = None
+    expected_audience: str | None = None
 
     def as_owner_values(self) -> dict[str, str]:
         """Return a mapping of owner-field hints to this identity's values."""

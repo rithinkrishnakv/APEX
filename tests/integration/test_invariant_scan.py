@@ -30,7 +30,7 @@ def test_full_scan_violates_all_four_invariants(tmp_path, role_sessions):
     report = result.invariant_report
     assert report is not None
     assert len(report.violated) == 4
-    assert report.holds == []
+    assert [e.rule.name for e in report.holds] == ["credential-integrity"]
     assert report.inconclusive == []
     by_rule = {e.rule.name: e for e in report.evaluations}
     assert by_rule["owner-only-read"].status == InvariantStatus.VIOLATED
@@ -73,7 +73,7 @@ def test_secure_only_spec_holds_every_rule(tmp_path, sessions):
     report = result.invariant_report
     assert report is not None
     assert report.violated == []
-    assert len(report.holds) == 4
+    assert len(report.holds) == 5
     assert all("not exercised" in " ".join(e.notes) for e in report.evaluations)
 
 

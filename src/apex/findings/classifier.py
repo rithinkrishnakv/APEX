@@ -382,3 +382,35 @@ def classify_property_exposure(
         FindingState.UNPROVEN,
         f"credential-like property '{field}' appeared once in the representation",
     )
+
+
+def classify_token_confusion(
+    *, experiment: str, accepted: bool, reproducible: bool, declared_expectation: bool
+) -> tuple[FindingState, str]:
+    """Token confusion is confirmed only against a declared expectation.
+
+    An expired token, or one whose iss/aud contradicts the researcher's
+    declared expectation, still resolving to the session identity is a
+    confirmation. Credential-precedence ambiguity (mixed own
+    credentials resolving to the cookie identity) is LIKELY evidence:
+    some stacks document cookie precedence, so a human must judge.
+    """
+    if not accepted:
+        return FindingState.FALSE_POSITIVE, f"{experiment}: credential was not accepted"
+    if experiment in {"expired-token", "issuer-mismatch", "audience-mismatch",
+                      "unauthenticated-identity"}:
+        if reproducible:
+            return (FindingState.CONFIRMED,
+                    f"{experiment}: credential reproducibly resolved to a session identity")
+        return FindingState.LIKELY, f"{experiment}: credential resolved to a session identity once"
+    if experiment == "mixed-credentials":
+        return (FindingState.LIKELY,
+                "mixed own credentials resolved to the cookie identity, not the "
+                "header identity; credential precedence is ambiguous")
+    if experiment == "subject-mismatch":
+        return (FindingState.LIKELY,
+                "token subject does not match the declared session identity, yet the "
+                "response resolves to the token subject")
+    if not declared_expectation:
+        return FindingState.UNPROVEN, f"{experiment}: accepted, but no declared expectation"
+    return FindingState.LIKELY, f"{experiment}: credential accepted contrary to expectation"

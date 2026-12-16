@@ -11,6 +11,7 @@ from apex.invariants.engine import InvariantReport, RuleEvaluation
 from apex.models.core import ResourceRef
 from apex.models.findings import Finding
 from apex.protocols.inventory import ProtocolInventory, ProtocolReport
+from apex.tokens.inventory import TokenReport
 
 
 class ScanDatabase:
@@ -50,6 +51,10 @@ class ScanDatabase:
               severity TEXT NOT NULL, payload_json TEXT NOT NULL,
               PRIMARY KEY(scan_id, chain_id),
               FOREIGN KEY(scan_id) REFERENCES scans(id)
+            );
+            CREATE TABLE IF NOT EXISTS token_reports (
+              scan_id INTEGER NOT NULL, payload_json TEXT NOT NULL,
+              PRIMARY KEY(scan_id), FOREIGN KEY(scan_id) REFERENCES scans(id)
             );
             CREATE TABLE IF NOT EXISTS protocol_reports (
               scan_id INTEGER NOT NULL, protocol TEXT NOT NULL, source TEXT NOT NULL,
@@ -130,6 +135,19 @@ class ScanDatabase:
                 ),
             )
         self.connection.commit()
+
+    def record_token_report(self, scan_id: int, report: TokenReport) -> None:
+        self.connection.execute(
+            "INSERT OR REPLACE INTO token_reports(scan_id, payload_json) VALUES (?, ?)",
+            (scan_id, report.model_dump_json()),
+        )
+        self.connection.commit()
+
+    def list_token_report(self, scan_id: int) -> TokenReport | None:
+        row = self.connection.execute(
+            "SELECT payload_json FROM token_reports WHERE scan_id = ?", (scan_id,)
+        ).fetchone()
+        return TokenReport.model_validate_json(row["payload_json"]) if row else None
 
     def list_protocol_reports(self, scan_id: int) -> list[ProtocolInventory]:
         rows = self.connection.execute(

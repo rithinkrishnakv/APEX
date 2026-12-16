@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import json as _json
+import time as _time
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -65,6 +68,36 @@ def _apply_note_patch(note: dict, body: dict | None, *, mass_assign: bool = Fals
 def _user() -> str | None:
     token = request.headers.get("Authorization", "").removeprefix("Bearer ")
     return TOKENS.get(token)
+
+
+def _jwt_claims(token: str) -> dict | None:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = _json.loads(base64.urlsafe_b64decode(payload.encode()))
+    except Exception:
+        return None
+    return claims if isinstance(claims, dict) else None
+
+
+def _token_user(token: str | None, *, strict: bool = False) -> str | None:
+    if not token:
+        return None
+    if token in TOKENS:
+        return TOKENS[token]
+    claims = _jwt_claims(token)
+    if claims and claims.get("sub") in USERS:
+        if strict:
+            # Enforced: expiry and audience are checked.
+            if int(claims.get("exp", 0)) < int(_time.time()):
+                return None
+            if claims.get("aud") != "apex-fixture":
+                return None
+        # Vulnerable default: exp/aud/signature are never checked.
+        return str(claims["sub"])
+    return None
 
 
 def _current() -> dict | None:
@@ -334,6 +367,25 @@ def create_app() -> Flask:
             return jsonify({"error": "forbidden", "request_id": str(uuid4())}), 403
         NOTES.pop(note_id, None)
         return jsonify({"deleted": note_id, **_dynamic()})
+
+    @app.get("/api/profile")
+    def profile():
+        """V9 vulnerable: a session cookie silently overrides the
+        Authorization header, and JWT exp/aud are never checked."""
+        cookie_user = _token_user(request.cookies.get("session"))
+        header_user = _token_user((request.headers.get("Authorization") or "").removeprefix("Bearer ").strip() or None)
+        user = cookie_user or header_user
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        return jsonify({**USERS[user], **_dynamic()})
+
+    @app.get("/api/secure/profile")
+    def secure_profile():
+        """Enforced: header credential only, JWT exp/aud checked."""
+        user = _token_user((request.headers.get("Authorization") or "").removeprefix("Bearer ").strip() or None, strict=True)
+        if not user:
+            return jsonify({"error": "unauthorized"}), 401
+        return jsonify({**USERS[user], **_dynamic()})
 
     @app.post("/graphql")
     def graphql():

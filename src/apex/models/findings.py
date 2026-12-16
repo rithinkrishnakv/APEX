@@ -22,6 +22,7 @@ class FindingType(str, Enum):
     TENANT_ISOLATION = "TENANT_ISOLATION"
     WORKFLOW_MUTATION = "WORKFLOW_MUTATION"
     BOPLA = "BOPLA"
+    TOKEN_CONFUSION = "TOKEN_CONFUSION"
 
 
 class OwnershipEvidenceModel(BaseModel):
@@ -100,6 +101,24 @@ class PropertyEvidenceModel(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class TokenEvidenceModel(BaseModel):
+    """Evidence for a token/session confusion experiment (V9).
+
+    Only credential *metadata* is recorded: mechanism names, a short
+    SHA-256 fingerprint, and unverified JWT claims (iss/aud/exp).
+    Credential values themselves never enter a finding.
+    """
+
+    experiment: str = ""
+    mechanisms: list[str] = Field(default_factory=list)
+    fingerprint: str = ""
+    issuer: str | None = None
+    audience: str | None = None
+    expires_at: int | None = None
+    resolved_session: str | None = None
+    notes: list[str] = Field(default_factory=list)
+
+
 class Finding(BaseModel):
     finding_id: str
     type: FindingType = FindingType.BOLA
@@ -120,6 +139,7 @@ class Finding(BaseModel):
     workflow: WorkflowEvidenceModel = Field(default_factory=WorkflowEvidenceModel)
     protocol: ProtocolEvidenceModel = Field(default_factory=ProtocolEvidenceModel)
     property: PropertyEvidenceModel = Field(default_factory=PropertyEvidenceModel)
+    token: TokenEvidenceModel = Field(default_factory=TokenEvidenceModel)
     evidence_dir: str | None = None
     reason: str = ""
 

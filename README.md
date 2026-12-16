@@ -23,6 +23,7 @@ It investigates broken object-level authorization (BOLA/IDOR), broken function-l
 - **Authorization invariants** — declarative rules (owner-only access, role ceilings, tenant containment) evaluated over collected findings, with a per-rule `VIOLATED` / `INCONCLUSIVE` / `HOLDS` verdict.
 - **BOPLA / mass assignment (opt-in, with `--enable-mutation`)** — protected properties (identity, role, tenant, verification, money) that are `readOnly`, absent from the write schema, or session-derived are submitted on self-created resources only; confirmation requires the owner's verification read to show the value applied, and every resource is deleted and verified gone. Credential-like fields in representations are reported as exposure evidence, never confirmed from presence alone.
 - **Token & session confusion (opt-in `--enable-token-checks`)** — supplied sessions only, read-only identity probes: expired or issuer/audience-mismatched tokens as supplied, mixed own header/cookie credentials, and an unauthenticated control. Tokens are never forged, modified, or signed; findings record fingerprints and unverified claims, never credential values.
+- **Authorization regression diffing** — `--baseline-out` writes a deterministic, secret-free evidence baseline (fingerprints exclude created-resource ids and evidence paths); `--baseline` diffs a scan against it (new / resolved / worsened / improved), `--fail-on-regression` gates CI, and `apex diff old.json new.json` compares baselines or scan JSON offline.
 - **Attack chains** — findings composed into one-actor escalation chains under declarative patterns, with reasoned combined severity. Research evidence for human validation, not proof of a single exploit path.
 
 ## Safety model
@@ -89,6 +90,7 @@ apex test      Alias for scan.
 apex discover  List deterministic OpenAPI surface candidates.
 apex findings  List persisted scan findings from SQLite.
 apex evidence  Print a finding's metadata artifact.
+apex diff      Diff two baselines / scan JSON files (exit 1 on regression).
 ```
 
 Key scan options: `--enable-mutation` / `--mutation-dry-run`, `--graphql-path`, `--graphql-introspection-file`, `--grpc-descriptor-file`, `--enable-token-checks`, `--invariants-file` / `--no-invariants`, `--chains-file` / `--no-chains`, `--format json`, `--rate-limit`, `--max-requests`, `--output-dir`, `--database`.
@@ -128,7 +130,7 @@ Integration tests run against the local fixture API and prove both directions: v
 | V7 | Additional API protocols (GraphQL, gRPC inventory) | Done (7.0.0) |
 | V8 | BOPLA / mass-assignment tests | Done (8.0.0) |
 | V9 | Token & session confusion checks | Done (9.0.0) |
-| V10 | Authorization regression diffing across runs | Proposed |
+| V10 | Authorization regression diffing across runs | Done (10.0.0) |
 
 Per-version detail lives in [CHANGELOG.md](./CHANGELOG.md).
 

@@ -92,6 +92,7 @@ class ScanResult:
     protocol_candidates: int = 0
     protocol_report: ProtocolReport | None = None
     token_report: TokenReport | None = None
+    scan_id: int | None = None
 
 
 def load_openapi_file(path: str | Path) -> dict[str, Any]:
@@ -328,6 +329,7 @@ class ApexEngine:
         database = ScanDatabase(self.config.database_path)
         try:
             scan_id = database.record_scan(session_a.base_url, len(endpoints), result.requests_made)
+            result.scan_id = scan_id
             database.record_resources(scan_id, result.resources)
             database.record_findings(scan_id, result.findings)
             if result.invariant_report is not None:

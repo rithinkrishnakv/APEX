@@ -1,5 +1,14 @@
 # Changelog
 
+## [10.0.0] — 2026-12-16
+
+V10: authorization regression diffing across runs.
+
+- Deterministic evidence baselines: finding fingerprints over type/method/endpoint/resource-kind/sessions/property-or-transition detail, excluding volatile created-resource ids, evidence paths, and timestamps; no secrets, target recorded as host only
+- `apex scan --baseline-out file` writes a baseline, `--baseline file` diffs the scan against a previous baseline (new / resolved / worsened / improved / unchanged), `--fail-on-regression` exits 1 on new CONFIRMED/LIKELY or worsened findings for CI gating
+- `apex diff old.json new.json` compares baselines or scan `--format json` summaries offline (text or JSON, exit 1 on regression, 2 on input errors)
+- Scan results carry `scan_id`; regression diff included in JSON scan output
+
 ## [9.0.0] — 2026-12-16
 
 V9: token & session confusion checks.

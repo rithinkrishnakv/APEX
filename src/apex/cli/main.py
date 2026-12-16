@@ -10,6 +10,7 @@ from pathlib import Path
 from apex.config.settings import ScanConfig
 from apex.discovery.surface import discover_surface
 from apex.engine import ApexEngine, load_openapi_file
+from apex.regression.diffing import build_baseline, diff_baselines, load_baseline, write_baseline
 from apex.sessions.manager import SessionManager
 from apex.storage.database import ScanDatabase
 from apex.util.fs import safe_name
@@ -83,6 +84,12 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
         "of live introspection when the target disables it (endpoint defaults to "
         "/graphql unless --graphql-path names another)",
     )
+    parser.add_argument("--baseline", default=None,
+                        help="baseline JSON from a previous run to diff against")
+    parser.add_argument("--baseline-out", default=None,
+                        help="write this scan's evidence baseline JSON to this path")
+    parser.add_argument("--fail-on-regression", action="store_true",
+                        help="with --baseline, exit 1 when new/worsened findings appear")
     parser.add_argument(
         "--enable-token-checks", action="store_true",
         help="opt in to V9 token/session confusion checks using only the "
@@ -113,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
     evidence = subs.add_parser("evidence", help="show evidence for a finding")
     evidence.add_argument("finding_id")
     evidence.add_argument("--output-dir", default="evidence")
+    diff = subs.add_parser("diff", help="diff two baselines or scan JSON files")
+    diff.add_argument("old")
+    diff.add_argument("new")
+    diff.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -128,6 +139,15 @@ def _emit(data: object, fmt: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "diff":
+            regression = diff_baselines(load_baseline(args.old), load_baseline(args.new))
+            if args.format == "json":
+                _emit({**regression.model_dump(mode="json"),
+                       "has_regression": regression.has_regression}, "json")
+            else:
+                for line in regression.summary_lines():
+                    print(line)
+            return 1 if regression.has_regression else 0
         if args.command == "discover":
             endpoints = load_openapi_file(args.spec)
             candidates = discover_surface(__import__("apex.openapi.parser", fromlist=["parse_openapi"]).parse_openapi(endpoints))
@@ -171,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             "leftover_resources": [res.model_dump(mode="json") for res in result.leftover_resources],
             "resources": [resource.model_dump(mode="json") for resource in result.resources],
             "requests_made": result.requests_made, "warnings": result.warnings,
+            "scan_id": result.scan_id,
             "findings": [finding.model_dump(mode="json") for finding in result.findings],
             "invariant_report": (
                 result.invariant_report.model_dump(mode="json")
@@ -193,6 +214,18 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
         }
+        baseline = build_baseline(result.findings, target=sessions[0].base_url,
+                                  scan_id=result.scan_id)
+        regression = None
+        if args.baseline:
+            regression = diff_baselines(load_baseline(args.baseline), baseline)
+            summary["regression_diff"] = {
+                **regression.model_dump(mode="json"),
+                "has_regression": regression.has_regression,
+            }
+        if args.baseline_out:
+            write_baseline(baseline, args.baseline_out)
+            summary["baseline_out"] = args.baseline_out
         if args.format == "json":
             _emit(summary, "json")
         else:
@@ -242,6 +275,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[!] {warning}")
             if not result.findings:
                 print("[+] No cross-session authorization findings were produced.")
+            if regression is not None:
+                print("[+] Authorization regression diff:")
+                for line in regression.summary_lines():
+                    print(f"    {line}")
+        if args.fail_on_regression and regression is not None and regression.has_regression:
+            return 1
         return 1 if any(finding.state.value == "CONFIRMED" for finding in result.findings) else 0
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"apex: {exc}", file=sys.stderr)

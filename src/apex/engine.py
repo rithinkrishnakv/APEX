@@ -202,9 +202,12 @@ class ApexEngine:
         session_a, session_b = sessions[0], sessions[1]
         if not session_a.base_url or not session_b.base_url:
             raise ValueError("sessions require base_url values")
-        host_a, host_b = urlparse(session_a.base_url).hostname, urlparse(session_b.base_url).hostname
-        if host_a != host_b:
+        hosts = {urlparse(s.base_url).hostname for s in sessions}
+        if len(hosts) != 1:
             raise ValueError("cross-session testing requires sessions for the same target host")
+        if len({s.name for s in sessions}) != len(sessions):
+            raise ValueError("session names must be unique")
+        host_a = next(iter(hosts))
         if not self.config.allowed_hosts:
             self.config.allowed_hosts = [host_a or ""]
 
@@ -643,7 +646,7 @@ class ApexEngine:
         id cannot be tracked — is abandoned before any transition, so no
         untracked resource is ever mutated or left behind.
         """
-        if not self.config.mutation_enabled:
+        if not self.config.mutation_enabled and not self.config.mutation_dry_run:
             return finding_number
         plans = plan_workflows(endpoints, self.config)
         result.workflow_candidates = len(plans)
@@ -947,7 +950,7 @@ class ApexEngine:
         verification read showing the protected property applied, and
         every created resource is deleted and verified gone.
         """
-        if not self.config.mutation_enabled:
+        if not self.config.mutation_enabled and not self.config.mutation_dry_run:
             return finding_number
         candidates = plan_property_tests(endpoints, self.config)
         result.property_candidates = len(candidates)

@@ -1,5 +1,16 @@
 # Changelog
 
+## [10.1.0] — 2026-12-16
+
+Enterprise hardening pass.
+
+- False-positive controls: config/session validation fails fast (ranges, log level, credential-free base URLs, unique session names, same-host enforcement for all sessions); `--mutation-dry-run` now plans without `--enable-mutation`
+- HTTP safety: environment proxies ignored by default (`--trust-env` to opt in), streaming response-size cap, retries only for idempotent methods on transport errors/429/503 with capped Retry-After and budget accounting; state-changing requests never retried
+- Redaction: credential query parameters and URL userinfo, JWTs, and key=value secrets redacted; evidence extras redacted, curl reproductions shell-quoted, per-artifact SHA-256 `manifest.json` with schema version
+- Storage: schema-versioned migrations; findings primary key `(scan_id, finding_id)` so later scans never overwrite earlier findings; `apex findings --scan-id`
+- Machine-readable outputs: `--format sarif` (SARIF 2.1.0), `apex --version`, documented exit codes (0/1/2)
+- Packaging/CI: `py.typed`, project URLs, MANIFEST, Production/Stable classifier, Python 3.10–3.12 CI matrix with least-privilege permissions and sdist/wheel build check, enterprise deployment guide
+
 ## [10.0.0] — 2026-12-16
 
 V10: authorization regression diffing across runs.

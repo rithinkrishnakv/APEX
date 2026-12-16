@@ -31,7 +31,7 @@ It investigates broken object-level authorization (BOLA/IDOR), broken function-l
 Use APEX only on APIs you own or are explicitly authorized to assess.
 
 - Read-only by default: only `GET`, `HEAD`, and `OPTIONS`; state-changing requests require the explicit `--enable-mutation` opt-in and touch only self-created resources.
-- Same-host session model, no redirect following, TLS verification retained, 1 MiB response cap, 5 requests/second, 500-request scan cap.
+- Same-host session model, no redirect following, TLS verification retained, 1 MiB response cap, 5 requests/second, 1000-request scan cap.
 - Expectations (role boundaries, tenant boundaries, ownership) come only from researcher-supplied session metadata and specification evidence — never inferred from an observed response.
 - A finding is `CONFIRMED` only with reproducible cross-session access **and** high-confidence ownership evidence; otherwise it is `LIKELY` or `UNPROVEN`. Denials are never reported as findings.
 - Secrets are redacted from logs, JSON metadata, HTTP artifacts, and generated curl reproductions. Evidence is stored per finding with request/response artifacts and a reproduction guide; scan metadata and findings persist in SQLite.
@@ -66,7 +66,7 @@ apex scan --spec examples/openapi.json \
 
 Expected: 2 `BOLA`, 4 `TENANT_ISOLATION`, 2 `BFLA`, and 2 `ROLE_BOUNDARY` findings, an invariant report with three rules `VIOLATED`, and 6 composed attack chains — and no findings on the ownership-enforced `/api/secure/...` routes. Add `--enable-mutation` for the workflow pass (12 `WORKFLOW_MUTATION` and 4 `BOPLA` findings, every created resource verified deleted) or `--graphql-path /graphql` for the GraphQL surface (4 additional `BOLA` findings; the enforced `secureOrder` field correctly reads as a denial).
 
-For CI, `--format json` emits machine-readable output; a scan exits `1` on a confirmed finding, `0` otherwise, and `2` on input/configuration errors.
+For CI, `--format json` emits machine-readable output and `--format sarif` emits SARIF 2.1.0 for code-scanning ingestion; a scan exits `1` on a confirmed finding, `0` otherwise, and `2` on input/configuration errors. See [docs/ENTERPRISE.md](./docs/ENTERPRISE.md) for the safety contract, CI gating, and evidence handling.
 
 ## Session format
 
@@ -93,7 +93,7 @@ apex evidence  Print a finding's metadata artifact.
 apex diff      Diff two baselines / scan JSON files (exit 1 on regression).
 ```
 
-Key scan options: `--enable-mutation` / `--mutation-dry-run`, `--graphql-path`, `--graphql-introspection-file`, `--grpc-descriptor-file`, `--enable-token-checks`, `--invariants-file` / `--no-invariants`, `--chains-file` / `--no-chains`, `--format json`, `--rate-limit`, `--max-requests`, `--output-dir`, `--database`.
+Key scan options: `--baseline` / `--baseline-out` / `--fail-on-regression`, `--trust-env`, `--enable-mutation` / `--mutation-dry-run`, `--graphql-path`, `--graphql-introspection-file`, `--grpc-descriptor-file`, `--enable-token-checks`, `--invariants-file` / `--no-invariants`, `--chains-file` / `--no-chains`, `--format json`, `--rate-limit`, `--max-requests`, `--output-dir`, `--database`.
 
 ## Architecture
 
@@ -133,6 +133,10 @@ Integration tests run against the local fixture API and prove both directions: v
 | V10 | Authorization regression diffing across runs | Done (10.0.0) |
 
 Per-version detail lives in [CHANGELOG.md](./CHANGELOG.md).
+
+## Future directions
+
+Not promised or scheduled: additional evidence models only where they can stay deterministic and conservative (for example richer GraphQL object graphs), and packaging distribution if adoption warrants it. APEX will not add credential attacks, token forging, or destructive automation.
 
 ## Limitations
 

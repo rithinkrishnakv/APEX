@@ -51,6 +51,7 @@ class HttpClient:
             timeout=config.timeout,
             verify=config.verify_tls,
             follow_redirects=config.follow_redirects,
+            trust_env=config.trust_env,
         )
 
     def close(self) -> None:
@@ -73,40 +74,64 @@ class HttpClient:
         params: dict[str, str] | None = None,
         json_body: Any | None = None,
     ) -> NormalizedResponse:
-        self._check_host(url)
-        self._limiter.acquire()
-        try:
-            resp = self._client.request(
-                method, url, headers=headers or {}, params=params or None, json=json_body
-            )
-        except httpx.HTTPError as exc:
-            return NormalizedResponse(
-                request_url=url, status=0, headers={}, content_type=None,
-                text="", json_body=None, error=str(exc),
-            )
+        """Execute one request under budget, rate limit, and size cap.
 
-        raw = resp.content
-        truncated = len(raw) > self._config.max_response_bytes
-        if truncated:
-            raw = raw[: self._config.max_response_bytes]
-        text = resp.text if not truncated else raw.decode("utf-8", errors="replace")
+        Retries are deliberately narrow (enterprise hardening): only
+        idempotent methods (GET/HEAD/OPTIONS), only on transport errors
+        or 429/503, at most ``max_retries`` times, honouring a capped
+        Retry-After. State-changing requests are never retried — a
+        retry could duplicate a create the server already applied.
+        Every attempt counts against the request budget.
+        """
+        self._check_host(url)
+        idempotent = method.upper() in {"GET", "HEAD", "OPTIONS"}
+        attempt = 0
+        while True:
+            self._limiter.acquire()
+            try:
+                with self._client.stream(
+                    method, url, headers=headers or {}, params=params or None,
+                    json=json_body,
+                ) as resp:
+                    raw = b""
+                    truncated = False
+                    for chunk in resp.iter_bytes():
+                        raw += chunk
+                        if len(raw) > self._config.max_response_bytes:
+                            truncated = True
+                            raw = raw[: self._config.max_response_bytes]
+                            break
+                    status = resp.status_code
+                    resp_headers = dict(resp.headers)
+                    content_type = resp.headers.get("content-type")
+            except httpx.HTTPError as exc:
+                if idempotent and attempt < self._config.max_retries:
+                    attempt += 1
+                    time.sleep(min(0.5 * attempt, 2.0))
+                    continue
+                return NormalizedResponse(
+                    request_url=url, status=0, headers={}, content_type=None,
+                    text="", json_body=None, error=str(exc),
+                )
+            if (idempotent and status in {429, 503}
+                    and attempt < self._config.max_retries):
+                attempt += 1
+                retry_after = resp_headers.get("retry-after", "")
+                delay = min(float(retry_after), 5.0) if retry_after.isdigit() else 0.5 * attempt
+                time.sleep(delay)
+                continue
+            break
+        text = raw.decode("utf-8", errors="replace")
         json_body = None
-        content_type = resp.headers.get("content-type")
-        # Only parse JSON from responses that respected the size cap. resp.json()
-        # re-parses httpx's full buffered content regardless of `truncated`, which
-        # previously let an oversized body bypass max_response_bytes entirely.
         if content_type and "json" in content_type and not truncated:
             try:
-                json_body = resp.json()
+                import json as _json
+                json_body = _json.loads(text)
             except ValueError:
                 json_body = None
         return NormalizedResponse(
-            request_url=url,
-            status=resp.status_code,
-            headers=dict(resp.headers),
-            content_type=content_type,
-            text=text,
-            json_body=json_body,
+            request_url=url, status=status, headers=resp_headers,
+            content_type=content_type, text=text, json_body=json_body,
             truncated=truncated,
         )
 

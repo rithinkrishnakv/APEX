@@ -119,7 +119,7 @@ def test_graphql_disabled_introspection_is_reported_not_safe(tmp_path, role_sess
 
 
 def test_graphql_path_must_be_a_path_not_a_url(tmp_path, role_sessions):
-    with pytest.raises(ValueError, match="not a URL"):
+    with pytest.raises(ValueError, match="graphql_path must be a path"):
         ApexEngine(
             _config(tmp_path, graphql_path="https://elsewhere.example/graphql")
         ).scan(EMPTY_SPEC, role_sessions)

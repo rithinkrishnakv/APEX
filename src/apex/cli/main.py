@@ -7,10 +7,17 @@ import json
 import sys
 from pathlib import Path
 
+from apex import __version__
 from apex.config.settings import ScanConfig
 from apex.discovery.surface import discover_surface
 from apex.engine import ApexEngine, load_openapi_file
-from apex.regression.diffing import build_baseline, diff_baselines, load_baseline, write_baseline
+from apex.regression.diffing import (
+    RegressionDiff,
+    build_baseline,
+    diff_baselines,
+    load_baseline,
+    write_baseline,
+)
 from apex.sessions.manager import SessionManager
 from apex.storage.database import ScanDatabase
 from apex.util.fs import safe_name
@@ -28,17 +35,20 @@ def _config_from_args(args: argparse.Namespace) -> ScanConfig:
         graphql_introspection_file=args.graphql_introspection_file,
         grpc_descriptor_file=args.grpc_descriptor_file,
         token_checks_enabled=args.enable_token_checks,
+        trust_env=args.trust_env,
     )
 
 
 def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--spec", required=True, help="OpenAPI 3.x JSON specification")
     parser.add_argument("--session", action="append", required=True, help="session JSON; pass twice")
-    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    parser.add_argument("--trust-env", action="store_true",
+                        help="honour proxy environment variables (default: ignore them)")
     parser.add_argument("--output-dir", default="evidence")
     parser.add_argument("--database", default="apex.db")
     parser.add_argument("--rate-limit", type=float, default=5.0)
-    parser.add_argument("--max-requests", type=int, default=500)
+    parser.add_argument("--max-requests", type=int, default=1000)
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--concurrency", type=int, default=1, help="reserved for future parallel scheduler")
     parser.add_argument("--repeats", type=int, default=3)
@@ -108,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="apex", description="Authorized, deterministic API authorization testing."
     )
+    parser.add_argument("--version", action="version", version=f"apex {__version__}")
     subs = parser.add_subparsers(dest="command", required=True)
     _add_scan_arguments(subs.add_parser("scan", help="run a cross-session BOLA scan"))
     _add_scan_arguments(subs.add_parser("test", help="alias of scan"))
@@ -117,13 +128,15 @@ def build_parser() -> argparse.ArgumentParser:
     findings = subs.add_parser("findings", help="list persisted findings")
     findings.add_argument("--database", default="apex.db")
     findings.add_argument("--format", choices=("text", "json"), default="text")
+    findings.add_argument("--scan-id", type=int, default=None,
+                          help="only findings from this scan (default: all scans)")
     evidence = subs.add_parser("evidence", help="show evidence for a finding")
     evidence.add_argument("finding_id")
     evidence.add_argument("--output-dir", default="evidence")
-    diff = subs.add_parser("diff", help="diff two baselines or scan JSON files")
-    diff.add_argument("old")
-    diff.add_argument("new")
-    diff.add_argument("--format", choices=("text", "json"), default="text")
+    diff_parser = subs.add_parser("diff", help="diff two baselines or scan JSON files")
+    diff_parser.add_argument("old")
+    diff_parser.add_argument("new")
+    diff_parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
 
@@ -136,18 +149,50 @@ def _emit(data: object, fmt: str) -> None:
         print(data)
 
 
+def _sarif(summary: dict) -> dict:
+    """SARIF 2.1.0 for code-scanning ingestion (enterprise CI)."""
+    rules: dict[str, dict] = {}
+    results = []
+    for finding in summary["findings"]:
+        rule_id = f"APEX-{finding['type']}"
+        rules.setdefault(rule_id, {
+            "id": rule_id, "name": finding["type"],
+            "shortDescription": {"text": f"{finding['type']} authorization finding"},
+            "fullDescription": {"text": "Research evidence; validate before reporting."},
+        })
+        level = {"CONFIRMED": "error", "LIKELY": "warning"}.get(finding["state"], "note")
+        results.append({
+            "ruleId": rule_id, "level": level,
+            "message": {"text": f"[{finding['state']}] {finding['type']} "
+                                f"{finding['method']} {finding['endpoint']}: {finding['reason']}"},
+            "locations": [{"physicalLocation": {"artifactLocation": {
+                "uri": finding["endpoint"]}}}],
+            "partialFingerprints": {"apexFinding": finding["finding_id"]},
+        })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "APEX", "version": __version__,
+                                "informationUri": "https://github.com/rithinkrishnakv/APEX",
+                                "rules": sorted(rules.values(), key=lambda r: r["id"])}},
+            "results": results,
+        }],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "diff":
-            regression = diff_baselines(load_baseline(args.old), load_baseline(args.new))
+            diff_result = diff_baselines(load_baseline(args.old), load_baseline(args.new))
             if args.format == "json":
-                _emit({**regression.model_dump(mode="json"),
-                       "has_regression": regression.has_regression}, "json")
+                _emit({**diff_result.model_dump(mode="json"),
+                       "has_regression": diff_result.has_regression}, "json")
             else:
-                for line in regression.summary_lines():
+                for line in diff_result.summary_lines():
                     print(line)
-            return 1 if regression.has_regression else 0
+            return 1 if diff_result.has_regression else 0
         if args.command == "discover":
             endpoints = load_openapi_file(args.spec)
             candidates = discover_surface(__import__("apex.openapi.parser", fromlist=["parse_openapi"]).parse_openapi(endpoints))
@@ -161,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "findings":
             db = ScanDatabase(args.database)
             try:
-                data = [finding.model_dump(mode="json") for finding in db.list_findings()]
+                data = [finding.model_dump(mode="json") for finding in db.list_findings(args.scan_id)]
             finally:
                 db.close()
             if args.format == "json":
@@ -178,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
             print(metadata.read_text(encoding="utf-8"))
             return 0
 
+        if args.fail_on_regression and not args.baseline:
+            raise ValueError("--fail-on-regression requires --baseline")
         manager = SessionManager()
         sessions = [manager.load_file(path) for path in args.session]
         result = ApexEngine(_config_from_args(args)).scan(load_openapi_file(args.spec), sessions)
@@ -216,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         baseline = build_baseline(result.findings, target=sessions[0].base_url,
                                   scan_id=result.scan_id)
-        regression = None
+        regression: RegressionDiff | None = None
         if args.baseline:
             regression = diff_baselines(load_baseline(args.baseline), baseline)
             summary["regression_diff"] = {
@@ -226,7 +273,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.baseline_out:
             write_baseline(baseline, args.baseline_out)
             summary["baseline_out"] = args.baseline_out
-        if args.format == "json":
+        if args.format == "sarif":
+            _emit(_sarif(summary), "json")
+        elif args.format == "json":
             _emit(summary, "json")
         else:
             print(f"[+] Loaded {len(result.endpoints)} endpoints; {result.candidates} read-only candidates; {result.function_candidates} function candidates; {result.tenant_candidates} cross-tenant experiments; {result.workflow_candidates} workflow plans")

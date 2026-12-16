@@ -20,6 +20,7 @@ class ScanDatabase:
         self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
         self._create_schema()
+        self._migrate()
 
     def _create_schema(self) -> None:
         self.connection.executescript(
@@ -29,10 +30,11 @@ class ScanDatabase:
               target TEXT NOT NULL, endpoint_count INTEGER NOT NULL, request_count INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS findings (
-              finding_id TEXT PRIMARY KEY, scan_id INTEGER NOT NULL, state TEXT NOT NULL,
+              finding_id TEXT NOT NULL, scan_id INTEGER NOT NULL, state TEXT NOT NULL,
               finding_type TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL,
               resource_value TEXT NOT NULL, owner_session TEXT NOT NULL, test_session TEXT NOT NULL,
               evidence_dir TEXT, payload_json TEXT NOT NULL,
+              PRIMARY KEY(scan_id, finding_id),
               FOREIGN KEY(scan_id) REFERENCES scans(id)
             );
             CREATE TABLE IF NOT EXISTS resources (
@@ -65,6 +67,37 @@ class ScanDatabase:
             """
         )
         self.connection.commit()
+
+    def _migrate(self) -> None:
+        """Versioned, idempotent migrations for existing databases.
+
+        V10.1: findings primary key becomes (scan_id, finding_id) so a
+        later scan can never overwrite an earlier scan's findings
+        (finding ids restart at FINDING-0001 every scan).
+        """
+        self.connection.execute(
+            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+        row = self.connection.execute("SELECT version FROM schema_version").fetchone()
+        version = int(row[0]) if row else 0
+        if version < 1:
+            cols = [r[1] for r in self.connection.execute("PRAGMA table_info(findings)")]
+            pk = [r[1] for r in self.connection.execute("PRAGMA table_info(findings)") if r[5]]
+            if cols and pk == ["finding_id"]:
+                self.connection.executescript("""
+                    CREATE TABLE findings_v2 (
+                      finding_id TEXT NOT NULL, scan_id INTEGER NOT NULL, state TEXT NOT NULL,
+                      finding_type TEXT NOT NULL, endpoint TEXT NOT NULL, method TEXT NOT NULL,
+                      resource_value TEXT NOT NULL, owner_session TEXT NOT NULL,
+                      test_session TEXT NOT NULL, evidence_dir TEXT, payload_json TEXT NOT NULL,
+                      PRIMARY KEY(scan_id, finding_id),
+                      FOREIGN KEY(scan_id) REFERENCES scans(id));
+                    INSERT OR IGNORE INTO findings_v2 SELECT * FROM findings;
+                    DROP TABLE findings;
+                    ALTER TABLE findings_v2 RENAME TO findings;
+                """)
+            self.connection.execute("DELETE FROM schema_version")
+            self.connection.execute("INSERT INTO schema_version VALUES (1)")
+            self.connection.commit()
 
     def record_scan(self, target: str, endpoint_count: int, request_count: int) -> int:
         cur = self.connection.execute(
@@ -170,9 +203,19 @@ class ScanDatabase:
         ).fetchall()
         return [RuleEvaluation.model_validate_json(row["payload_json"]) for row in rows]
 
-    def list_findings(self) -> list[Finding]:
-        rows = self.connection.execute("SELECT payload_json FROM findings ORDER BY finding_id").fetchall()
+    def list_findings(self, scan_id: int | None = None) -> list[Finding]:
+        if scan_id is None:
+            rows = self.connection.execute(
+                "SELECT payload_json FROM findings ORDER BY scan_id, finding_id").fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT payload_json FROM findings WHERE scan_id = ? ORDER BY finding_id",
+                (scan_id,)).fetchall()
         return [Finding.model_validate_json(row["payload_json"]) for row in rows]
+
+    def latest_scan_id(self) -> int | None:
+        row = self.connection.execute("SELECT MAX(id) FROM scans").fetchone()
+        return int(row[0]) if row and row[0] is not None else None
 
     def close(self) -> None:
         self.connection.close()

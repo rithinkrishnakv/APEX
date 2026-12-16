@@ -5,15 +5,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apex-engine"
-version = "10.0.0"
+version = "10.1.0"
 description = "Deterministic active API security research engine (authorization / BOLA testing)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Rithin Krishna" }]
-keywords = ["security", "api", "bola", "idor", "authorization", "testing", "graphql", "grpc"]
+keywords = ["security", "api", "bola", "idor", "authorization", "bopla", "testing", "graphql", "grpc", "sarif"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Information Technology",
     "License :: OSI Approved :: MIT License",
@@ -34,8 +34,15 @@ dev = [
     "flask>=3.0",
     "ruff>=0.4",
     "mypy>=1.8",
+    "build>=1.2",
     "types-requests",
 ]
+
+[project.urls]
+Homepage = "https://github.com/rithinkrishnakv/APEX"
+Repository = "https://github.com/rithinkrishnakv/APEX"
+Issues = "https://github.com/rithinkrishnakv/APEX/issues"
+Changelog = "https://github.com/rithinkrishnakv/APEX/blob/main/CHANGELOG.md"
 
 [project.scripts]
 apex = "apex.cli.main:main"
@@ -45,6 +52,9 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+apex = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

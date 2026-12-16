@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 DEFAULT_DYNAMIC_FIELDS = [
     "timestamp",
@@ -79,10 +79,70 @@ DEFAULT_TENANT_FIELDS = [
 
 
 class ScanConfig(BaseModel):
+    # Enterprise hardening (10.1): every knob is range-checked so a typo
+    # fails fast with exit code 2 instead of producing a silently
+    # unsafe or meaningless scan.
+    @field_validator("rate_limit")
+    @classmethod
+    def _rate(cls, v: float) -> float:
+        if not 0 < v <= 1000:
+            raise ValueError("rate_limit must be in (0, 1000] requests/second")
+        return v
+
+    @field_validator("max_requests", "mutation_max_cycles", "property_max_candidates")
+    @classmethod
+    def _positive(cls, v: int) -> int:
+        if not 1 <= v <= 100_000:
+            raise ValueError("value must be in [1, 100000]")
+        return v
+
+    @field_validator("timeout")
+    @classmethod
+    def _timeout(cls, v: float) -> float:
+        if not 0.1 <= v <= 120:
+            raise ValueError("timeout must be in [0.1, 120] seconds")
+        return v
+
+    @field_validator("repeats")
+    @classmethod
+    def _repeats(cls, v: int) -> int:
+        if not 1 <= v <= 10:
+            raise ValueError("repeats must be in [1, 10]")
+        return v
+
+    @field_validator("concurrency")
+    @classmethod
+    def _concurrency(cls, v: int) -> int:
+        if v != 1:
+            raise ValueError(
+                "concurrency is reserved; APEX runs deterministically at concurrency=1")
+        return v
+
+    @field_validator("log_level")
+    @classmethod
+    def _log_level(cls, v: str) -> str:
+        if v not in {"quiet", "normal", "verbose", "debug"}:
+            raise ValueError("log_level must be quiet|normal|verbose|debug")
+        return v
+
+    @field_validator("max_response_bytes")
+    @classmethod
+    def _cap(cls, v: int) -> int:
+        if not 64 <= v <= 50_000_000:
+            raise ValueError("max_response_bytes must be in [64, 50000000]")
+        return v
+
+    @model_validator(mode="after")
+    def _paths(self) -> ScanConfig:
+        if self.graphql_path and (not self.graphql_path.startswith("/")
+                                  or "://" in self.graphql_path):
+            raise ValueError("graphql_path must be a path on the target host")
+        return self
+
     base_url: str | None = None
     allowed_hosts: list[str] = Field(default_factory=list)
     rate_limit: float = 5.0
-    max_requests: int = 500
+    max_requests: int = 1000
     timeout: float = 10.0
     concurrency: int = 1
     repeats: int = 3
@@ -92,6 +152,10 @@ class ScanConfig(BaseModel):
     log_level: str = "normal"
     include_secrets: bool = False
     verify_tls: bool = True
+    # Deterministic + credential-safe by default: environment proxies are
+    # ignored unless the researcher explicitly opts in (--trust-env).
+    trust_env: bool = False
+    max_retries: int = 2
     follow_redirects: bool = False
     allowed_impact: list[str] = Field(default_factory=lambda: ["READ_ONLY"])
     dynamic_fields: list[str] = Field(default_factory=lambda: list(DEFAULT_DYNAMIC_FIELDS))

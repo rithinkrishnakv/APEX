@@ -6,7 +6,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ParamLocation(str, Enum):
@@ -59,6 +59,24 @@ class SessionSpec(BaseModel):
     cookies: dict[str, str] = Field(default_factory=dict)
     identity: Identity = Field(default_factory=Identity)
     known_resources: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("session name must not be empty")
+        return v.strip()
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, v: str) -> str:
+        from urllib.parse import urlparse
+        parsed = urlparse(v)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("base_url must be an http(s) URL with a host")
+        if parsed.username or parsed.password:
+            raise ValueError("base_url must not embed credentials; use session headers")
+        return v.rstrip("/")
 
 
 class Parameter(BaseModel):

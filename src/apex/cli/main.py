@@ -159,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
             "function_candidates": result.function_candidates,
             "tenant_candidates": result.tenant_candidates,
             "workflow_candidates": result.workflow_candidates,
+            "property_candidates": result.property_candidates,
             "workflow_plans": [plan.model_dump(mode="json") for plan in result.workflow_plans],
             "leftover_resources": [res.model_dump(mode="json") for res in result.leftover_resources],
             "resources": [resource.model_dump(mode="json") for resource in result.resources],

@@ -21,6 +21,7 @@ class FindingType(str, Enum):
     ROLE_BOUNDARY = "ROLE_BOUNDARY"
     TENANT_ISOLATION = "TENANT_ISOLATION"
     WORKFLOW_MUTATION = "WORKFLOW_MUTATION"
+    BOPLA = "BOPLA"
 
 
 class OwnershipEvidenceModel(BaseModel):
@@ -75,6 +76,30 @@ class ProtocolEvidenceModel(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class PropertyEvidenceModel(BaseModel):
+    """Evidence for a property-level authorization experiment (V8).
+
+    ``basis`` names why the field was expected to be server-controlled
+    (readOnly in schema, absent from the request schema but present in
+    the response, or an identity/role/tenant field whose value must
+    come from the authenticated session). ``applied`` is judged from
+    the owner's verification read, never the write response alone.
+    Submitted/observed values are synthetic or session-identity values
+    chosen by APEX, never copied credentials.
+    """
+
+    field: str = ""
+    category: str = ""
+    mode: str = ""  # create | update | exposure
+    basis: list[str] = Field(default_factory=list)
+    submitted_value: str | None = None
+    baseline_value: str | None = None
+    observed_value: str | None = None
+    applied: bool = False
+    cleanup_status: str = "not_attempted"
+    notes: list[str] = Field(default_factory=list)
+
+
 class Finding(BaseModel):
     finding_id: str
     type: FindingType = FindingType.BOLA
@@ -94,6 +119,7 @@ class Finding(BaseModel):
     tenant: TenantEvidenceModel = Field(default_factory=TenantEvidenceModel)
     workflow: WorkflowEvidenceModel = Field(default_factory=WorkflowEvidenceModel)
     protocol: ProtocolEvidenceModel = Field(default_factory=ProtocolEvidenceModel)
+    property: PropertyEvidenceModel = Field(default_factory=PropertyEvidenceModel)
     evidence_dir: str | None = None
     reason: str = ""
 

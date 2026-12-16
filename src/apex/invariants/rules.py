@@ -58,7 +58,7 @@ DEFAULT_INVARIANT_RULES: list[InvariantRule] = [
     InvariantRule(
         name="owner-only-write",
         description="Only a resource's owner session may change a resource's state.",
-        finding_types=[FindingType.WORKFLOW_MUTATION],
+        finding_types=[FindingType.WORKFLOW_MUTATION, FindingType.BOPLA],
     ),
 ]
 

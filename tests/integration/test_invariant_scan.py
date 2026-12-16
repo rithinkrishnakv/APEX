@@ -26,7 +26,7 @@ def test_full_scan_violates_all_four_invariants(tmp_path, role_sessions):
     result = ApexEngine(_config(tmp_path, mutation_enabled=True)).scan(
         load_openapi_file(SPEC_PATH), role_sessions
     )
-    assert len(result.findings) == 22
+    assert len(result.findings) == 26
     report = result.invariant_report
     assert report is not None
     assert len(report.violated) == 4
@@ -55,9 +55,9 @@ def test_full_scan_violates_all_four_invariants(tmp_path, role_sessions):
     assert len(export_violations) == 2
     assert all(v.sensitivity_note for v in export_violations)
     assert len(by_rule["tenant-containment"].violations) == 4
-    assert len(by_rule["owner-only-write"].violations) == 12
+    assert len(by_rule["owner-only-write"].violations) == 16
     assert all(
-        v.finding_type == "WORKFLOW_MUTATION"
+        v.finding_type in {"WORKFLOW_MUTATION", "BOPLA"}
         for v in by_rule["owner-only-write"].violations
     )
     assert not NOTES

@@ -46,7 +46,7 @@ def test_workflow_scan_confirms_vulnerable_transitions_not_enforced_ones(tmp_pat
     assert all(f.workflow.cleanup_status in ("deleted", "already_gone") for f in workflow)
     assert not [f for f in result.findings if f.endpoint == "/api/secure/notes/{note_id}"]
     # The documented quick-start totals still hold alongside the new pass.
-    assert len(result.findings) == 22
+    assert len(result.findings) == 26
     assert not NOTES, "every created note must be cleaned up"
     assert result.leftover_resources == []
     evidence = json.loads(

@@ -33,14 +33,19 @@ def _next_note_id() -> str:
     return str(_NOTE_SEQ[0])
 
 
-def _create_note(user_id: str, body: dict | None) -> tuple[dict, int]:
+def _create_note(user_id: str, body: dict | None, *, mass_assign: bool = False) -> tuple[dict, int]:
     title = (body or {}).get("title", "untitled")
     note_id = _next_note_id()
     user = USERS[user_id]
     note = {
         "id": note_id, "user_id": user_id, "tenant_id": user["tenant_id"],
-        "title": title, "status": "open",
+        "title": title, "status": "open", "role": "member", "is_admin": False,
     }
+    if mass_assign and body:
+        # V8 vulnerable: protected properties are copied from the client.
+        for field in ("role", "is_admin"):
+            if field in body:
+                note[field] = body[field]
     NOTES[note_id] = note
     return note, 201
 
@@ -49,8 +54,9 @@ def _get_note(note_id: str) -> dict | None:
     return NOTES.get(note_id)
 
 
-def _apply_note_patch(note: dict, body: dict | None) -> dict:
-    for field in ("title", "status"):
+def _apply_note_patch(note: dict, body: dict | None, *, mass_assign: bool = False) -> dict:
+    fields = ("title", "status", "role", "is_admin") if mass_assign else ("title", "status")
+    for field in fields:
         if body and field in body:
             note[field] = body[field]
     return note
@@ -245,7 +251,7 @@ def create_app() -> Flask:
         user = _user()
         if not user:
             return jsonify({"error": "unauthorized"}), 401
-        note, status = _create_note(user, request.get_json(silent=True))
+        note, status = _create_note(user, request.get_json(silent=True), mass_assign=True)
         return jsonify({**note, **_dynamic()}), status
 
     @app.get("/api/notes/<note_id>")
@@ -270,7 +276,7 @@ def create_app() -> Flask:
         note = _get_note(note_id)
         if not note:
             return jsonify({"error": "not found", "request_id": str(uuid4())}), 404
-        return jsonify({**_apply_note_patch(note, request.get_json(silent=True)), **_dynamic()})
+        return jsonify({**_apply_note_patch(note, request.get_json(silent=True), mass_assign=True), **_dynamic()})
 
     @app.delete("/api/notes/<note_id>")
     def delete_note(note_id: str):

@@ -106,6 +106,8 @@ class ScanConfig(BaseModel):
     mutation_enabled: bool = False
     mutation_dry_run: bool = False
     mutation_max_cycles: int = 10
+    # V8 BOPLA shares the V4 mutation opt-in (own-created resources only).
+    property_max_candidates: int = 50
     # V5 authorization invariants. Enabled by default: evaluation is pure
     # analysis over findings the scan already collected — it sends no
     # requests and reclassifies nothing. ``invariant_rules_file`` may

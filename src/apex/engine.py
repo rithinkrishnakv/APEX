@@ -12,6 +12,7 @@ from apex.chains.patterns import DEFAULT_CHAIN_PATTERNS, load_chain_patterns
 from apex.config.settings import ScanConfig
 from apex.diff.compare import compare_responses
 from apex.discovery.functions import discover_functions
+from apex.discovery.properties import CREDENTIAL_FIELDS, plan_property_tests, submitted_value
 from apex.discovery.resources import extract_resources, known_resources
 from apex.discovery.surface import discover_surface
 from apex.discovery.workflows import plan_workflows
@@ -32,6 +33,7 @@ from apex.models.core import (
 from apex.models.findings import (
     Finding,
     FindingType,
+    PropertyEvidenceModel,
     ProtocolEvidenceModel,
     TenantEvidenceModel,
     WorkflowEvidenceModel,
@@ -62,6 +64,7 @@ from apex.safety.governor import (
 from apex.storage.database import ScanDatabase
 from apex.verification.bfla import verify_bfla, verify_role_boundary
 from apex.verification.bola import verify_bola
+from apex.verification.bopla import verify_bopla, verify_property_exposure
 from apex.verification.graphql import verify_graphql_access
 from apex.verification.tenant import verify_tenant_isolation
 from apex.verification.workflow import verify_workflow_mutation
@@ -74,6 +77,7 @@ class ScanResult:
     function_candidates: int = 0
     tenant_candidates: int = 0
     workflow_candidates: int = 0
+    property_candidates: int = 0
     workflow_plans: list[WorkflowPlan] = field(default_factory=list)
     resources: list[ResourceRef] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
@@ -285,6 +289,9 @@ class ApexEngine:
                 endpoints, sessions, resources, client, store, result, finding_number
             )
             finding_number = self._workflow_tests(
+                endpoints, sessions, client, store, result, finding_number
+            )
+            finding_number = self._property_tests(
                 endpoints, sessions, client, store, result, finding_number
             )
             finding_number = self._protocol_tests(
@@ -918,6 +925,221 @@ class ApexEngine:
                 # The resource is gone; no further transition can run on it.
                 return finding_number, True
         return finding_number, False
+
+
+    def _property_tests(self, endpoints, sessions, client, store, result, finding_number):
+        """V8 BOPLA/mass-assignment on self-created resources only.
+
+        Shares the V4 mutation opt-in: without --enable-mutation no
+        state-changing request is sent. One representative (preferably
+        unprivileged) owner per candidate; confirmation is the owner's
+        verification read showing the protected property applied, and
+        every created resource is deleted and verified gone.
+        """
+        if not self.config.mutation_enabled:
+            return finding_number
+        candidates = plan_property_tests(endpoints, self.config)
+        result.property_candidates = len(candidates)
+        if self.config.mutation_dry_run:
+            if candidates:
+                result.warnings.append(
+                    f"mutation dry-run: {len(candidates)} property-level candidate(s) "
+                    "planned, no state-changing requests sent"
+                )
+            return finding_number
+        lookup = {(ep.method.upper(), ep.path): ep for ep in endpoints}
+        registry = CreatedResourceRegistry()
+        owner = next(
+            (s for s in sessions if (s.identity.role or "").lower()
+             not in {r.lower() for r in self.config.privileged_roles}),
+            sessions[0],
+        )
+        exposure_seen: set[tuple[str, str]] = set()
+
+        def create(plan, payload):
+            ep = lookup[("POST", plan.create_endpoint)]
+            req = _request_for(owner, ep, None, json_body=payload)
+            resp = client.request(req.method, req.url, req.headers, json_body=payload)
+            rid = None
+            if 200 <= resp.status < 300 and isinstance(resp.json_body, dict):
+                raw = resp.json_body.get(plan.id_field)
+                if raw is not None and not isinstance(raw, (dict, list)):
+                    rid = str(raw)
+            created = None
+            if rid is not None:
+                created = CreatedResource(kind=plan.resource_kind, value=rid,
+                                          owner_session=owner.name,
+                                          cleanup_endpoint=plan.cleanup_endpoint)
+                registry.register(created)
+            return req, resp, created
+
+        def read(plan, created):
+            ep = lookup[("GET", plan.read_endpoint)]
+            ref = ResourceRef(kind=plan.resource_kind, value=created.value,
+                              owner_session=owner.name)
+            req = _request_for(owner, ep, ref)
+            return req, client.request(req.method, req.url, req.headers)
+
+        def cleanup(plan, created):
+            if created is None:
+                return "not_attempted"
+            ref = ResourceRef(kind=plan.resource_kind, value=created.value,
+                              owner_session=owner.name)
+            return self._workflow_cleanup(plan, owner, created, ref, lookup,
+                                          registry, client, result)
+
+        try:
+            for cand in candidates:
+                plan = cand.plan
+                # Baseline: normal create, owner verify, cleanup.
+                base_req, base_resp, base_created = create(plan, dict(plan.create_payload))
+                if base_created is None:
+                    if 200 <= base_resp.status < 300:
+                        result.warnings.append(
+                            f"property baseline for '{plan.resource_kind}' created an "
+                            "untrackable resource; candidate skipped"
+                        )
+                    continue
+                try:
+                    _, base_read = read(plan, base_created)
+                finally:
+                    base_cleanup = cleanup(plan, base_created)
+                if not 200 <= base_read.status < 300 or not isinstance(base_read.json_body, dict):
+                    continue
+                ownership = analyze_ownership(base_read.json_body,
+                                              self.config.identity_fields, [owner])
+                if ownership.matches_session != owner.name:
+                    result.warnings.append(
+                        f"property baseline for '{plan.resource_kind}' could not establish "
+                        "the owner; candidate skipped"
+                    )
+                    continue
+                baseline_value = base_read.json_body.get(cand.field)
+                # Excessive-exposure evidence (credential-like fields).
+                for field_name, value in sorted(base_read.json_body.items()):
+                    key = (plan.create_endpoint, field_name.lower())
+                    if (field_name.lower() in CREDENTIAL_FIELDS and value not in (None, "", [])
+                            and key not in exposure_seen):
+                        exposure_seen.add(key)
+                        in_create = isinstance(base_resp.json_body, dict) and bool(
+                            base_resp.json_body.get(field_name))
+                        state, reason = verify_property_exposure(
+                            field=field_name, present=True, reproducible=in_create)
+                        if state.value != "FALSE_POSITIVE":
+                            finding_number += 1
+                            finding = Finding(
+                                finding_id=f"FINDING-{finding_number:04d}",
+                                type=FindingType.BOPLA, state=state,
+                                endpoint=plan.read_endpoint, method="GET",
+                                resource_kind=plan.resource_kind,
+                                resource_value=base_created.value,
+                                owner_session=owner.name, test_session=owner.name,
+                                expected="Credential-like properties are not returned",
+                                observed=f"representation carries '{field_name}'",
+                                sensitive_fields=[field_name],
+                                reproduction_success=2 if in_create else 1,
+                                reproduction_total=2, ownership=ownership,
+                                property=PropertyEvidenceModel(
+                                    field=field_name, category="credential",
+                                    mode="exposure", applied=True,
+                                    cleanup_status=base_cleanup,
+                                    basis=["credential-like property in representation"]),
+                                reason=reason)
+                            finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+                            finding.evidence_dir = str(store.write(
+                                finding, base_req, base_req, base_resp, base_read, [],
+                                {"property_field": field_name, "mode": "exposure"}))
+                            result.findings.append(finding)
+                value = submitted_value(cand, owner, sessions, self.config, baseline_value)
+                if value is None:
+                    continue
+                statuses: list[int] = []
+                applied_flags: list[bool] = []
+                cleanups: list[str] = []
+                test_req = test_resp = None
+                if cand.mode == "create":
+                    for _ in range(self.config.repeats):
+                        payload = {**plan.create_payload, cand.field: value}
+                        req, resp, created = create(plan, payload)
+                        statuses.append(resp.status)
+                        if test_req is None:
+                            test_req, test_resp = req, resp
+                        if created is None:
+                            applied_flags.append(False)
+                            continue
+                        try:
+                            _, verify = read(plan, created)
+                            applied_flags.append(
+                                200 <= verify.status < 300
+                                and isinstance(verify.json_body, dict)
+                                and verify.json_body.get(cand.field) == value)
+                        finally:
+                            cleanups.append(cleanup(plan, created))
+                else:  # update (PATCH own resource)
+                    req, resp, created = create(plan, dict(plan.create_payload))
+                    if created is None:
+                        continue
+                    try:
+                        ep = lookup[("PATCH", cand.endpoint)]
+                        ref = ResourceRef(kind=plan.resource_kind, value=created.value,
+                                          owner_session=owner.name)
+                        for _ in range(self.config.repeats):
+                            test_req = _request_for(owner, ep, ref,
+                                                    json_body={cand.field: value})
+                            test_resp = client.request(
+                                test_req.method, test_req.url, test_req.headers,
+                                json_body={cand.field: value})
+                            statuses.append(test_resp.status)
+                            _, verify = read(plan, created)
+                            applied_flags.append(
+                                200 <= verify.status < 300
+                                and isinstance(verify.json_body, dict)
+                                and verify.json_body.get(cand.field) == value)
+                    finally:
+                        cleanups.append(cleanup(plan, created))
+                applied = any(applied_flags)
+                state, reason = verify_bopla(
+                    create_or_baseline_status=base_resp.status, test_statuses=statuses,
+                    applied=applied, basis=cand.basis, field=cand.field)
+                if state.value == "FALSE_POSITIVE" or test_req is None or test_resp is None:
+                    continue
+                if applied and not all(applied_flags) and state.value == "CONFIRMED":
+                    state = state.LIKELY
+                cleanup_status = ("deleted" if cleanups and all(
+                    c in {"deleted", "already_gone"} for c in cleanups) else "failed")
+                finding_number += 1
+                finding = Finding(
+                    finding_id=f"FINDING-{finding_number:04d}", type=FindingType.BOPLA,
+                    state=state, endpoint=cand.endpoint, method=cand.method,
+                    resource_kind=plan.resource_kind,
+                    resource_value=base_created.value,
+                    owner_session=owner.name, test_session=owner.name,
+                    expected=f"Property '{cand.field}' is server-controlled",
+                    observed=f"owner session set '{cand.field}' via {cand.mode}",
+                    sensitive_fields=[cand.field],
+                    reproduction_success=sum(applied_flags),
+                    reproduction_total=len(applied_flags), ownership=ownership,
+                    property=PropertyEvidenceModel(
+                        field=cand.field, category=cand.category, mode=cand.mode,
+                        basis=cand.basis, submitted_value=str(value),
+                        baseline_value=None if baseline_value is None else str(baseline_value),
+                        observed_value=str(value) if applied else None,
+                        applied=applied, cleanup_status=cleanup_status,
+                        notes=[f"planned workflow: {plan.describe()}"]),
+                    reason=reason)
+                mutations = [MutationRecord(
+                    kind="property-assignment", location="json", field=cand.field,
+                    before=None if baseline_value is None else str(baseline_value),
+                    after=str(value), note=f"client supplied protected property via {cand.mode}")]
+                finding.evidence_dir = str(Path(self.config.output_dir) / finding.finding_id)
+                finding.evidence_dir = str(store.write(
+                    finding, base_req, test_req, base_resp, test_resp, mutations,
+                    {"property_field": cand.field, "mode": cand.mode,
+                     "basis": cand.basis, "cleanup_status": cleanup_status}))
+                result.findings.append(finding)
+        except BudgetExceeded as exc:
+            result.warnings.append(str(exc))
+        return finding_number
 
     def _protocol_tests(
         self,

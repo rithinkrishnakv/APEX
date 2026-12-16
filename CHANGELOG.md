@@ -1,5 +1,15 @@
 # Changelog
 
+## [8.0.0] — 2026-12-16
+
+V8: BOPLA / mass-assignment (property-level authorization).
+
+- Deterministic candidate planning from schema evidence: protected fields (identity, role, tenant, verification, money) that are `readOnly`, absent from the request schema but present in the response, or session-derived; plainly writable non-protected fields are never candidates
+- Active tests share the `--enable-mutation` opt-in and run only on self-created resources with a cleanup endpoint: baseline create + owner verification, create-with-property and PATCH experiments, confirmation from the owner's verification read (a 2xx that ignores the field is the boundary working, not a finding), verified deletion of every created resource
+- Identity/tenant submitted values come from another configured session's declared identity; role values are a privileged role the owner does not hold — no invented identifiers
+- Credential-like properties in representations reported as exposure evidence (`LIKELY` at most, never confirmed from presence alone)
+- `BOPLA` finding type with property evidence, counted in the owner-only-write invariant; fixture notes gain vulnerable (mass-assigning) vs enforced property handling
+
 ## [7.0.0] — 2026-12-11
 
 V7: additional API protocols.

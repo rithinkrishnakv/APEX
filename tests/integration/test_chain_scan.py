@@ -33,7 +33,7 @@ def test_full_scan_composes_ten_chains(tmp_path, role_sessions):
     result = ApexEngine(_config(tmp_path, mutation_enabled=True)).scan(
         load_openapi_file(SPEC_PATH), role_sessions
     )
-    assert len(result.findings) == 22
+    assert len(result.findings) == 26
     report = result.chain_report
     assert report is not None
     assert len(report.chains) == 10

@@ -314,3 +314,71 @@ def classify_graphql_access(
         FindingState.UNPROVEN,
         "cross-session GraphQL access observed, but resource ownership is not established",
     )
+
+
+def classify_bopla(
+    *,
+    create_or_baseline_status: int,
+    test_statuses: list[int],
+    applied: bool,
+    basis: list[str],
+    field: str,
+) -> tuple[FindingState, str]:
+    """Classify a mass-assignment experiment on a self-created resource.
+
+    Confirmation requires a server-controlled expectation (``basis``),
+    reproducible write success, and the owner's verification read
+    showing the protected property actually took the submitted value.
+    A 2xx that leaves the property unchanged is the boundary working
+    (the field was ignored), not a finding; a denied write likewise.
+    """
+    if create_or_baseline_status < 200 or create_or_baseline_status >= 300:
+        return FindingState.FALSE_POSITIVE, "baseline resource could not be established"
+    successes = sum(200 <= s < 300 for s in test_statuses)
+    if successes == 0:
+        return FindingState.FALSE_POSITIVE, f"write of protected property '{field}' was denied"
+    if not applied:
+        return (
+            FindingState.FALSE_POSITIVE,
+            f"protected property '{field}' was not applied; the server ignored or "
+            "overwrote the client-supplied value",
+        )
+    if not basis:
+        return (
+            FindingState.UNPROVEN,
+            f"property '{field}' took the client-supplied value, but no "
+            "server-controlled expectation is established",
+        )
+    if successes == len(test_statuses):
+        return (
+            FindingState.CONFIRMED,
+            f"client-supplied protected property '{field}' was reproducibly applied "
+            "to a self-created resource and confirmed by the owner's verification read",
+        )
+    return (
+        FindingState.LIKELY,
+        f"client-supplied protected property '{field}' was applied and confirmed, "
+        "but not on every replay",
+    )
+
+
+def classify_property_exposure(
+    *, field: str, present: bool, reproducible: bool
+) -> tuple[FindingState, str]:
+    """Credential-like fields in a representation are evidence, not proof.
+
+    Some APIs legitimately return a token to its owner once; APEX never
+    confirms exposure from presence alone.
+    """
+    if not present:
+        return FindingState.FALSE_POSITIVE, f"credential-like property '{field}' not exposed"
+    if reproducible:
+        return (
+            FindingState.LIKELY,
+            f"credential-like property '{field}' is reproducibly present in the "
+            "resource representation; review whether any client should receive it",
+        )
+    return (
+        FindingState.UNPROVEN,
+        f"credential-like property '{field}' appeared once in the representation",
+    )

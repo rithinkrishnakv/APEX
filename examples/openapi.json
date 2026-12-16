@@ -120,6 +120,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -171,6 +177,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -244,6 +256,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -364,6 +382,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -415,6 +439,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }
@@ -488,6 +518,12 @@
                         "open",
                         "archived"
                       ]
+                    },
+                    "role": {
+                      "type": "string"
+                    },
+                    "is_admin": {
+                      "type": "boolean"
                     }
                   }
                 }

@@ -21,6 +21,7 @@ It investigates broken object-level authorization (BOLA/IDOR), broken function-l
 - **gRPC** — inventories reflection/descriptor artifacts into the same operation model for manual follow-up. Discovery only: APEX bundles no gRPC transport and never invokes methods.
 - **Workflow mutation (opt-in)** — guarded create → verify → transition → cleanup cycles, only on resources the scan itself created, with verified cleanup. Off by default; `--mutation-dry-run` plans without sending.
 - **Authorization invariants** — declarative rules (owner-only access, role ceilings, tenant containment) evaluated over collected findings, with a per-rule `VIOLATED` / `INCONCLUSIVE` / `HOLDS` verdict.
+- **BOPLA / mass assignment (opt-in, with `--enable-mutation`)** — protected properties (identity, role, tenant, verification, money) that are `readOnly`, absent from the write schema, or session-derived are submitted on self-created resources only; confirmation requires the owner's verification read to show the value applied, and every resource is deleted and verified gone. Credential-like fields in representations are reported as exposure evidence, never confirmed from presence alone.
 - **Attack chains** — findings composed into one-actor escalation chains under declarative patterns, with reasoned combined severity. Research evidence for human validation, not proof of a single exploit path.
 
 ## Safety model
@@ -61,7 +62,7 @@ apex scan --spec examples/openapi.json \
   --session examples/session-admin.json
 ```
 
-Expected: 2 `BOLA`, 4 `TENANT_ISOLATION`, 2 `BFLA`, and 2 `ROLE_BOUNDARY` findings, an invariant report with three rules `VIOLATED`, and 6 composed attack chains — and no findings on the ownership-enforced `/api/secure/...` routes. Add `--enable-mutation` for the workflow pass (12 `WORKFLOW_MUTATION` findings, every created resource verified deleted) or `--graphql-path /graphql` for the GraphQL surface (4 additional `BOLA` findings; the enforced `secureOrder` field correctly reads as a denial).
+Expected: 2 `BOLA`, 4 `TENANT_ISOLATION`, 2 `BFLA`, and 2 `ROLE_BOUNDARY` findings, an invariant report with three rules `VIOLATED`, and 6 composed attack chains — and no findings on the ownership-enforced `/api/secure/...` routes. Add `--enable-mutation` for the workflow pass (12 `WORKFLOW_MUTATION` and 4 `BOPLA` findings, every created resource verified deleted) or `--graphql-path /graphql` for the GraphQL surface (4 additional `BOLA` findings; the enforced `secureOrder` field correctly reads as a denial).
 
 For CI, `--format json` emits machine-readable output; a scan exits `1` on a confirmed finding, `0` otherwise, and `2` on input/configuration errors.
 
@@ -124,7 +125,7 @@ Integration tests run against the local fixture API and prove both directions: v
 | V5 | Authorization invariants | Done (5.0.0) |
 | V6 | Cross-finding attack-chain composition | Done (6.0.0) |
 | V7 | Additional API protocols (GraphQL, gRPC inventory) | Done (7.0.0) |
-| V8 | BOPLA / mass-assignment tests | Proposed |
+| V8 | BOPLA / mass-assignment tests | Done (8.0.0) |
 | V9 | Token & session confusion checks | Proposed |
 | V10 | Authorization regression diffing across runs | Proposed |
 
